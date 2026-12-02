@@ -2,6 +2,8 @@
 
 A lightweight, native macOS menu bar app (macOS 13+) that displays live internet availability along with real-time upload and download speeds, plus a **Start at Login** option.
 
+> **Vibecoded Disclaimer:** This app was vibecoded with AI assistance. It's provided as-is for personal/experimental use—feel free to review the source, tweak it to your liking, or open an issue/PR if you spot any quirks!
+
 ## Features
 
 - **Real Internet Availability Detection**
