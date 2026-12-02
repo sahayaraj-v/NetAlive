@@ -8,6 +8,8 @@
     <string>MacNetworkWidget</string>
     <key>CFBundleExecutable</key>
     <string>MacNetworkWidget</string>
+    <key>CFBundleIconFile</key>
+    <string>AppIcon</string>
     <key>CFBundleIdentifier</key>
     <string>com.sahayaraj.mac-network-widget</string>
     <key>CFBundleInfoDictionaryVersion</key>

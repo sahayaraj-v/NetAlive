@@ -1,8 +1,10 @@
 import NetworkWidgetCore
 import SwiftUI
 
-/// Main popover UI shown when clicking the menu bar widget.
+/// Main dropdown panel UI shown when clicking the menu bar widget.
 struct PopoverView: View {
+    static let panelWidth: CGFloat = 316
+
     @ObservedObject var monitor: NetworkMonitorService
     @ObservedObject var settings: AppSettings
     @ObservedObject var launchAtLogin: LaunchAtLoginManager
@@ -19,8 +21,12 @@ struct PopoverView: View {
             Divider()
             footerSection
         }
-        .padding(14)
-        .frame(width: 310)
+        .padding(16)
+        .frame(width: Self.panelWidth)
+        .overlay(
+            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                .strokeBorder(Color.primary.opacity(0.14), lineWidth: 1)
+        )
     }
 
     // MARK: - Sections
@@ -136,17 +142,21 @@ struct PopoverView: View {
 
     private var preferencesSection: some View {
         VStack(alignment: .leading, spacing: 10) {
-            Toggle(
-                isOn: Binding(
-                    get: { launchAtLogin.isEnabled },
-                    set: { launchAtLogin.setEnabled($0) }
-                )
-            ) {
+            HStack {
                 Label("Start at Login", systemImage: "power")
                     .font(.subheadline)
+                Spacer()
+                Toggle(
+                    "",
+                    isOn: Binding(
+                        get: { launchAtLogin.isEnabled },
+                        set: { launchAtLogin.setEnabled($0) }
+                    )
+                )
+                .labelsHidden()
+                .toggleStyle(.switch)
+                .controlSize(.small)
             }
-            .toggleStyle(.switch)
-            .controlSize(.small)
 
             if let message = launchAtLogin.errorMessage {
                 VStack(alignment: .leading, spacing: 4) {
@@ -174,7 +184,7 @@ struct PopoverView: View {
                 .labelsHidden()
                 .pickerStyle(.segmented)
                 .controlSize(.small)
-                .frame(width: 140)
+                .fixedSize()
             }
 
             settingRow(title: "Units") {
@@ -186,7 +196,7 @@ struct PopoverView: View {
                 .labelsHidden()
                 .pickerStyle(.segmented)
                 .controlSize(.small)
-                .frame(width: 140)
+                .fixedSize()
             }
 
             settingRow(title: "Refresh") {
@@ -198,7 +208,7 @@ struct PopoverView: View {
                 .labelsHidden()
                 .pickerStyle(.segmented)
                 .controlSize(.small)
-                .frame(width: 140)
+                .fixedSize()
             }
         }
     }

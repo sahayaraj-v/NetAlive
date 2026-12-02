@@ -3,12 +3,13 @@ import NetworkWidgetCore
 
 /// Custom native AppKit view embedded inside `NSStatusItem.button`.
 ///
-/// Renders a live internet reachability indicator dot alongside either:
-/// - Stacked two-line upload/download speeds (compact menu bar footprint),
-/// - Inline single-line download/upload speeds, or
-/// - A clear status label (`Offline`, `No Net`, `Checking…`) when internet is unavailable.
+/// Uses fixed widths per layout mode and left-aligned monospaced labels next to the
+/// connectivity dot so the menu bar item never jitters or shifts when throughput changes.
 @MainActor
 final class StatusBarView: NSView {
+    static let stackedWidth: CGFloat = 84.0
+    static let inlineWidth: CGFloat = 168.0
+
     private let dotView = NSView()
     private let topLabel = NSTextField(labelWithString: "")
     private let bottomLabel = NSTextField(labelWithString: "")
@@ -17,7 +18,7 @@ final class StatusBarView: NSView {
     private var currentStatus: ConnectivityStatus = .checking
     private var currentLayout: MenuBarLayout = .stacked
 
-    private let dotDiameter: CGFloat = 7.5
+    private let dotDiameter: CGFloat = 7.0
     private let horizontalPadding: CGFloat = 6.0
     private let dotTextSpacing: CGFloat = 5.0
 
@@ -50,7 +51,18 @@ final class StatusBarView: NSView {
         updateDotColor()
     }
 
-    /// Updates the displayed connectivity state and transfer speeds, returning the ideal width
+    /// Returns a constant width for the given layout mode so fluctuating speed digits
+    /// never cause the menu bar item (or adjacent icons) to shift horizontally.
+    static func fixedWidth(for layout: MenuBarLayout) -> CGFloat {
+        switch layout {
+        case .stacked:
+            return stackedWidth
+        case .inline:
+            return inlineWidth
+        }
+    }
+
+    /// Updates the displayed connectivity state and transfer speeds, returning the fixed width
     /// for `NSStatusItem.length`.
     @discardableResult
     func update(
@@ -97,9 +109,8 @@ final class StatusBarView: NSView {
             }
         }
 
-        let desiredWidth = computeRequiredWidth(showSpeeds: showSpeeds, layout: layout)
         needsLayout = true
-        return desiredWidth
+        return Self.fixedWidth(for: layout)
     }
 
     // MARK: - Setup & Layout
@@ -111,11 +122,11 @@ final class StatusBarView: NSView {
         dotView.layer?.cornerRadius = dotDiameter / 2.0
         addSubview(dotView)
 
-        let stackedFont = NSFont.monospacedDigitSystemFont(ofSize: 9.5, weight: .medium)
+        let stackedFont = NSFont.monospacedDigitSystemFont(ofSize: 9.0, weight: .medium)
         let inlineFont = NSFont.monospacedDigitSystemFont(ofSize: 11.5, weight: .medium)
 
-        configureLabel(topLabel, font: stackedFont, alignment: .right)
-        configureLabel(bottomLabel, font: stackedFont, alignment: .right)
+        configureLabel(topLabel, font: stackedFont, alignment: .left)
+        configureLabel(bottomLabel, font: stackedFont, alignment: .left)
         configureLabel(singleLineLabel, font: inlineFont, alignment: .left)
 
         addSubview(topLabel)
@@ -151,31 +162,10 @@ final class StatusBarView: NSView {
             singleLineLabel.frame = NSRect(x: textX, y: y, width: textWidth, height: lineHeight)
         } else {
             let lineHeight: CGFloat = 10.5
-            let totalTextHeight = lineHeight * 2.0
+            let totalTextHeight = lineHeight * 2.0 - 1.0
             let startY = floor((height - totalTextHeight) / 2.0)
             topLabel.frame = NSRect(x: textX, y: startY, width: textWidth, height: lineHeight)
-            bottomLabel.frame = NSRect(x: textX, y: startY + lineHeight - 0.5, width: textWidth, height: lineHeight)
-        }
-    }
-
-    private func computeRequiredWidth(showSpeeds: Bool, layout: MenuBarLayout) -> CGFloat {
-        let prefixWidth = horizontalPadding + dotDiameter + dotTextSpacing + horizontalPadding
-
-        if !showSpeeds {
-            let textWidth = ceil(singleLineLabel.intrinsicContentSize.width)
-            return max(66, prefixWidth + textWidth + 2)
-        }
-
-        switch layout {
-        case .stacked:
-            let topWidth = ceil(topLabel.intrinsicContentSize.width)
-            let bottomWidth = ceil(bottomLabel.intrinsicContentSize.width)
-            // Stable minimum width prevents menu bar icons from jittering on minor digit changes.
-            let textWidth = max(58, max(topWidth, bottomWidth))
-            return prefixWidth + textWidth + 2
-        case .inline:
-            let textWidth = max(126, ceil(singleLineLabel.intrinsicContentSize.width))
-            return prefixWidth + textWidth + 2
+            bottomLabel.frame = NSRect(x: textX, y: startY + lineHeight - 1.0, width: textWidth, height: lineHeight)
         }
     }
 

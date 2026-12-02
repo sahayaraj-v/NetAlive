@@ -3,18 +3,33 @@ import Combine
 import NetworkWidgetCore
 import SwiftUI
 
-/// Owns the macOS menu bar `NSStatusItem`, popover presentation, and right-click context menu.
+/// Borderless floating panel that can become key without activating the whole application.
+private final class FloatingMenuPanel: NSPanel {
+    override var canBecomeKey: Bool { true }
+    override var canBecomeMain: Bool { false }
+}
+
+/// Owns the macOS menu bar `NSStatusItem`, pinned floating panel, and right-click context menu.
+///
+/// Uses a pinned `NSPanel` anchored below the menu bar rather than `NSPopover` so that:
+/// 1. The top header can never be clipped above the menu bar on macOS Ventura–Tahoe.
+/// 2. Changing menu bar settings (e.g. Stacked ↔ Inline) never causes the open panel to slide
+///    sideways under the user's pointer.
 @MainActor
-final class StatusBarController: NSObject, NSPopoverDelegate {
+final class StatusBarController: NSObject {
     private let monitor: NetworkMonitorService
     private let settings: AppSettings
     private let launchAtLogin: LaunchAtLoginManager
 
     private let statusItem: NSStatusItem
     private let statusBarView: StatusBarView
-    private let popover: NSPopover
+    private let panel: FloatingMenuPanel
+    private let hostingController: NSHostingController<PopoverView>
+
     private var cancellables: Set<AnyCancellable> = []
     private var globalClickMonitor: Any?
+    private var localKeyMonitor: Any?
+    private var pinnedTopY: CGFloat?
 
     init(
         monitor: NetworkMonitorService,
@@ -25,20 +40,48 @@ final class StatusBarController: NSObject, NSPopoverDelegate {
         self.settings = settings
         self.launchAtLogin = launchAtLogin
 
-        self.statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
-        self.statusBarView = StatusBarView(frame: NSRect(x: 0, y: 0, width: 76, height: 22))
-        self.popover = NSPopover()
+        let initialWidth = StatusBarView.fixedWidth(for: settings.menuBarLayout)
+        self.statusItem = NSStatusBar.system.statusItem(withLength: initialWidth)
+        self.statusBarView = StatusBarView(frame: NSRect(x: 0, y: 0, width: initialWidth, height: 22))
+
+        let rootView = PopoverView(
+            monitor: monitor,
+            settings: settings,
+            launchAtLogin: launchAtLogin,
+            onQuit: {
+                NSApplication.shared.terminate(nil)
+            }
+        )
+        let hostingController = NSHostingController(rootView: rootView)
+        hostingController.sizingOptions = .preferredContentSize
+        self.hostingController = hostingController
+
+        let panel = FloatingMenuPanel(
+            contentRect: NSRect(x: 0, y: 0, width: PopoverView.panelWidth, height: 390),
+            styleMask: [.nonactivatingPanel, .borderless, .fullSizeContentView],
+            backing: .buffered,
+            defer: false
+        )
+        panel.isFloatingPanel = true
+        panel.level = .popUpMenu
+        panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .transient]
+        panel.isOpaque = false
+        panel.backgroundColor = .clear
+        panel.hasShadow = true
+        panel.isMovable = false
+        panel.hidesOnDeactivate = false
+        self.panel = panel
 
         super.init()
 
         configureStatusItem()
-        configurePopover()
+        configurePanelContent()
         bindUpdates()
         refreshStatusBar()
     }
 
     func teardown() {
-        removeGlobalClickMonitor()
+        closePanel()
         cancellables.removeAll()
         NSStatusBar.system.removeStatusItem(statusItem)
     }
@@ -57,20 +100,27 @@ final class StatusBarController: NSObject, NSPopoverDelegate {
         button.sendAction(on: [.leftMouseUp, .rightMouseUp])
     }
 
-    private func configurePopover() {
-        popover.behavior = .transient
-        popover.animates = true
-        popover.delegate = self
+    private func configurePanelContent() {
+        let visualEffect = NSVisualEffectView()
+        visualEffect.material = .popover
+        visualEffect.blendingMode = .behindWindow
+        visualEffect.state = .active
+        visualEffect.wantsLayer = true
+        visualEffect.layer?.cornerRadius = 14
+        visualEffect.layer?.masksToBounds = true
 
-        let rootView = PopoverView(
-            monitor: monitor,
-            settings: settings,
-            launchAtLogin: launchAtLogin,
-            onQuit: {
-                NSApplication.shared.terminate(nil)
-            }
-        )
-        popover.contentViewController = NSHostingController(rootView: rootView)
+        let hostedView = hostingController.view
+        hostedView.translatesAutoresizingMaskIntoConstraints = false
+        visualEffect.addSubview(hostedView)
+
+        NSLayoutConstraint.activate([
+            hostedView.leadingAnchor.constraint(equalTo: visualEffect.leadingAnchor),
+            hostedView.trailingAnchor.constraint(equalTo: visualEffect.trailingAnchor),
+            hostedView.topAnchor.constraint(equalTo: visualEffect.topAnchor),
+            hostedView.bottomAnchor.constraint(equalTo: visualEffect.bottomAnchor)
+        ])
+
+        panel.contentView = visualEffect
     }
 
     private func bindUpdates() {
@@ -85,6 +135,18 @@ final class StatusBarController: NSObject, NSPopoverDelegate {
             self?.refreshStatusBar()
         }
         .store(in: &cancellables)
+
+        // If login-item status message appears/disappears while open, resize smoothly downward
+        // while keeping the panel's top edge and horizontal position locked.
+        Publishers.CombineLatest(
+            launchAtLogin.$errorMessage,
+            launchAtLogin.$requiresApproval
+        )
+        .receive(on: RunLoop.main)
+        .sink { [weak self] _, _ in
+            self?.resizeOpenPanelKeepingTopPinned()
+        }
+        .store(in: &cancellables)
     }
 
     private func refreshStatusBar() {
@@ -94,7 +156,10 @@ final class StatusBarController: NSObject, NSPopoverDelegate {
             unit: settings.speedUnit,
             layout: settings.menuBarLayout
         )
-        statusItem.length = desiredWidth
+
+        if abs(statusItem.length - desiredWidth) > 0.5 {
+            statusItem.length = desiredWidth
+        }
 
         let down = SpeedFormatter.formatSpeed(
             bytesPerSecond: monitor.currentSpeed.downloadBytesPerSecond,
@@ -107,64 +172,126 @@ final class StatusBarController: NSObject, NSPopoverDelegate {
         statusItem.button?.toolTip = "\(monitor.connectivity.status.displayTitle) • \(monitor.connectivity.interfaceSummary)\n↓ \(down)   ↑ \(up)"
     }
 
-    // MARK: - Actions
+    // MARK: - Panel Presentation
 
     @objc private func handleStatusItemClick(_ sender: Any?) {
         guard let event = NSApp.currentEvent else {
-            togglePopover()
+            togglePanel()
             return
         }
 
         if event.type == .rightMouseUp {
-            closePopover()
+            closePanel()
             showContextMenu()
         } else {
-            togglePopover()
+            togglePanel()
         }
     }
 
-    private func togglePopover() {
-        if popover.isShown {
-            closePopover()
+    private func togglePanel() {
+        if panel.isVisible {
+            closePanel()
         } else {
-            openPopover()
+            openPanel()
         }
     }
 
-    private func openPopover() {
-        guard let button = statusItem.button else { return }
+    private func openPanel() {
+        guard let button = statusItem.button, let buttonWindow = button.window else { return }
+
         launchAtLogin.refreshStatus()
-        popover.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
-        popover.contentViewController?.view.window?.makeKey()
-        installGlobalClickMonitor()
+
+        let panelWidth = PopoverView.panelWidth
+        let panelHeight = measuredPanelHeight()
+
+        let buttonFrameInWindow = button.convert(button.bounds, to: nil)
+        let buttonFrameInScreen = buttonWindow.convertToScreen(buttonFrameInWindow)
+        let screen = buttonWindow.screen ?? NSScreen.main ?? NSScreen.screens.first
+        let visibleFrame = screen?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
+
+        // Always anchor cleanly below the menu bar (visibleFrame.maxY is the bottom edge of the menu bar).
+        let topY = min(buttonFrameInScreen.minY, visibleFrame.maxY) - 6
+        let originY = max(visibleFrame.minY + 8, topY - panelHeight)
+
+        let idealX = buttonFrameInScreen.midX - (panelWidth / 2.0)
+        let minX = visibleFrame.minX + 8
+        let maxX = visibleFrame.maxX - panelWidth - 8
+        let originX = min(max(idealX, minX), max(minX, maxX))
+
+        pinnedTopY = originY + panelHeight
+        panel.setFrame(NSRect(x: originX, y: originY, width: panelWidth, height: panelHeight), display: true)
+        panel.makeKeyAndOrderFront(nil)
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            self.statusItem.button?.highlight(self.panel.isVisible)
+        }
+
+        installDismissMonitors()
     }
 
-    private func closePopover() {
-        popover.performClose(nil)
-        removeGlobalClickMonitor()
+    private func resizeOpenPanelKeepingTopPinned() {
+        guard panel.isVisible, let topY = pinnedTopY else { return }
+
+        let panelWidth = PopoverView.panelWidth
+        let newHeight = measuredPanelHeight()
+        let currentFrame = panel.frame
+        let newOriginY = topY - newHeight
+
+        guard abs(currentFrame.height - newHeight) > 0.5 else { return }
+        panel.setFrame(
+            NSRect(x: currentFrame.origin.x, y: newOriginY, width: panelWidth, height: newHeight),
+            display: true
+        )
     }
 
-    func popoverDidClose(_ notification: Notification) {
-        removeGlobalClickMonitor()
+    private func measuredPanelHeight() -> CGFloat {
+        let size = hostingController.sizeThatFits(
+            in: CGSize(width: PopoverView.panelWidth, height: 1200)
+        )
+        return max(260, ceil(size.height))
     }
 
-    private func installGlobalClickMonitor() {
-        removeGlobalClickMonitor()
+    private func closePanel() {
+        removeDismissMonitors()
+        pinnedTopY = nil
+        panel.orderOut(nil)
+        statusItem.button?.highlight(false)
+    }
+
+    private func installDismissMonitors() {
+        removeDismissMonitors()
+
         globalClickMonitor = NSEvent.addGlobalMonitorForEvents(
             matching: [.leftMouseDown, .rightMouseDown]
         ) { [weak self] _ in
             Task { @MainActor [weak self] in
-                if self?.popover.isShown == true {
-                    self?.closePopover()
+                if self?.panel.isVisible == true {
+                    self?.closePanel()
                 }
+            }
+        }
+
+        localKeyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
+            // Escape key (keyCode 53) closes the dropdown panel.
+            guard event.keyCode == 53 else { return event }
+            return MainActor.assumeIsolated {
+                if self?.panel.isVisible == true {
+                    self?.closePanel()
+                    return nil
+                }
+                return event
             }
         }
     }
 
-    private func removeGlobalClickMonitor() {
+    private func removeDismissMonitors() {
         if let monitor = globalClickMonitor {
             NSEvent.removeMonitor(monitor)
             globalClickMonitor = nil
+        }
+        if let monitor = localKeyMonitor {
+            NSEvent.removeMonitor(monitor)
+            localKeyMonitor = nil
         }
     }
 
