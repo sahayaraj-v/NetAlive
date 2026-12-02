@@ -1,0 +1,201 @@
+import Combine
+import Foundation
+import Network
+import NetworkWidgetCore
+
+/// Coordinates real-time network path observation, active internet probes, and throughput sampling.
+@MainActor
+final class NetworkMonitorService: ObservableObject {
+    @Published private(set) var connectivity: ConnectivitySnapshot = ConnectivitySnapshot(status: .checking)
+    @Published private(set) var currentSpeed: SpeedSample = .zero
+    @Published private(set) var history: SpeedHistory = SpeedHistory(capacity: 60)
+    @Published private(set) var totalDownloadedBytes: UInt64 = 0
+    @Published private(set) var totalUploadedBytes: UInt64 = 0
+
+    private let settings: AppSettings
+    private let speedCalculator = SpeedCalculator()
+    private let probe = InternetProbe()
+    private let pathMonitor = NWPathMonitor()
+    private let pathQueue = DispatchQueue(label: "com.macnetworkwidget.pathmonitor", qos: .utility)
+
+    private var speedTimer: Timer?
+    private var probeLoopTask: Task<Void, Never>?
+    private var immediateProbeTask: Task<Void, Never>?
+    private var settingsCancellable: AnyCancellable?
+    private var hasSatisfiedPath: Bool = false
+
+    init(settings: AppSettings) {
+        self.settings = settings
+    }
+
+    func start() {
+        // Seed the speed calculator baseline immediately.
+        _ = speedCalculator.record(
+            counters: InterfaceCounterReader.readCounters(),
+            at: ProcessInfo.processInfo.systemUptime
+        )
+
+        startPathMonitor()
+        scheduleSpeedTimer(interval: settings.refreshInterval.rawValue)
+        startPeriodicProbeLoop()
+
+        settingsCancellable = settings.$refreshInterval
+            .removeDuplicates()
+            .sink { [weak self] newInterval in
+                self?.scheduleSpeedTimer(interval: newInterval.rawValue)
+            }
+    }
+
+    func stop() {
+        speedTimer?.invalidate()
+        speedTimer = nil
+        probeLoopTask?.cancel()
+        probeLoopTask = nil
+        immediateProbeTask?.cancel()
+        immediateProbeTask = nil
+        settingsCancellable?.cancel()
+        settingsCancellable = nil
+        pathMonitor.cancel()
+    }
+
+    /// Triggers an immediate internet reachability probe.
+    func checkInternetNow() {
+        guard hasSatisfiedPath else {
+            connectivity.status = .offline
+            connectivity.latencyMs = nil
+            connectivity.lastChecked = Date()
+            return
+        }
+
+        immediateProbeTask?.cancel()
+        immediateProbeTask = Task { [weak self] in
+            await self?.runInternetProbe(showCheckingState: true)
+        }
+    }
+
+    /// Resets session upload/download cumulative totals and clears history graph.
+    func resetSessionTotals() {
+        speedCalculator.resetTotals()
+        totalDownloadedBytes = 0
+        totalUploadedBytes = 0
+        history.clear()
+    }
+
+    // MARK: - Private
+
+    private func startPathMonitor() {
+        pathMonitor.pathUpdateHandler = { [weak self] path in
+            let isSatisfied = (path.status == .satisfied)
+            let (kind, name) = Self.extractInterfaceInfo(from: path)
+
+            Task { @MainActor [weak self] in
+                self?.handlePathUpdate(isSatisfied: isSatisfied, kind: kind, name: name)
+            }
+        }
+        pathMonitor.start(queue: pathQueue)
+    }
+
+    private func handlePathUpdate(isSatisfied: Bool, kind: NetworkInterfaceKind, name: String?) {
+        let wasSatisfied = hasSatisfiedPath
+        hasSatisfiedPath = isSatisfied
+        connectivity.interfaceKind = kind
+        connectivity.interfaceName = name
+
+        if !isSatisfied {
+            immediateProbeTask?.cancel()
+            connectivity.status = .offline
+            connectivity.latencyMs = nil
+            connectivity.lastChecked = Date()
+            return
+        }
+
+        if !wasSatisfied || connectivity.status == .offline {
+            connectivity.status = .checking
+        }
+
+        immediateProbeTask?.cancel()
+        immediateProbeTask = Task { [weak self] in
+            await self?.runInternetProbe(showCheckingState: false)
+        }
+    }
+
+    private func startPeriodicProbeLoop() {
+        probeLoopTask?.cancel()
+        probeLoopTask = Task { [weak self] in
+            while !Task.isCancelled {
+                let isOnline = self?.connectivity.status == .online
+                let delaySeconds: UInt64 = isOnline ? 15 : 5
+                try? await Task.sleep(nanoseconds: delaySeconds * 1_000_000_000)
+                if Task.isCancelled { break }
+                guard let self else { return }
+                if self.hasSatisfiedPath {
+                    await self.runInternetProbe(showCheckingState: false)
+                }
+            }
+        }
+    }
+
+    private func runInternetProbe(showCheckingState: Bool) async {
+        if showCheckingState {
+            connectivity.status = .checking
+        }
+
+        let result = await probe.checkReachability()
+        guard !Task.isCancelled else { return }
+
+        // Ensure network path did not disappear while the probe was in flight.
+        guard hasSatisfiedPath else {
+            connectivity.status = .offline
+            connectivity.latencyMs = nil
+            connectivity.lastChecked = Date()
+            return
+        }
+
+        connectivity.status = result.isReachable ? .online : .limited
+        connectivity.latencyMs = result.latencyMs
+        connectivity.lastChecked = Date()
+    }
+
+    private func scheduleSpeedTimer(interval: TimeInterval) {
+        speedTimer?.invalidate()
+        let timer = Timer(timeInterval: interval, repeats: true) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                self?.sampleSpeed()
+            }
+        }
+        timer.tolerance = min(0.15, interval * 0.1)
+        RunLoop.main.add(timer, forMode: .common)
+        speedTimer = timer
+    }
+
+    private func sampleSpeed() {
+        let counters = InterfaceCounterReader.readCounters()
+        let now = ProcessInfo.processInfo.systemUptime
+        let sample = speedCalculator.record(counters: counters, at: now)
+
+        currentSpeed = sample
+        totalDownloadedBytes = speedCalculator.totalDownloadedBytes
+        totalUploadedBytes = speedCalculator.totalUploadedBytes
+        history.append(sample)
+    }
+
+    private nonisolated static func extractInterfaceInfo(from path: NWPath) -> (NetworkInterfaceKind, String?) {
+        guard path.status == .satisfied else {
+            return (.none, nil)
+        }
+
+        if path.usesInterfaceType(.wifi) {
+            let iface = path.availableInterfaces.first(where: { $0.type == .wifi })
+            return (.wifi, iface?.name)
+        } else if path.usesInterfaceType(.wiredEthernet) {
+            let iface = path.availableInterfaces.first(where: { $0.type == .wiredEthernet })
+            return (.ethernet, iface?.name)
+        } else if path.usesInterfaceType(.cellular) {
+            let iface = path.availableInterfaces.first(where: { $0.type == .cellular })
+            return (.cellular, iface?.name)
+        } else {
+            let iface = path.availableInterfaces.first
+            return (.other, iface?.name)
+        }
+    }
+}
