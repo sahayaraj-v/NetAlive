@@ -175,15 +175,18 @@ final class NetworkWidgetCoreTests: XCTestCase {
         XCTAssertEqual(settings.speedUnit, .bytesPerSecond)
         XCTAssertEqual(settings.menuBarLayout, .stacked)
         XCTAssertEqual(settings.refreshInterval, .oneSecond)
+        XCTAssertFalse(settings.isDiagnosticsExpanded)
 
         settings.speedUnit = .bitsPerSecond
         settings.menuBarLayout = .inline
         settings.refreshInterval = .twoSeconds
+        settings.isDiagnosticsExpanded = true
 
         let reloaded = AppSettings(defaults: defaults)
         XCTAssertEqual(reloaded.speedUnit, .bitsPerSecond)
         XCTAssertEqual(reloaded.menuBarLayout, .inline)
         XCTAssertEqual(reloaded.refreshInterval, .twoSeconds)
+        XCTAssertTrue(reloaded.isDiagnosticsExpanded)
     }
 
     func testConnectivitySnapshotSummary() {
@@ -194,5 +197,78 @@ final class NetworkWidgetCoreTests: XCTestCase {
         let offline = ConnectivitySnapshot(status: .offline, interfaceKind: .none)
         XCTAssertFalse(offline.status.isInternetAvailable)
         XCTAssertEqual(offline.interfaceSummary, "Disconnected")
+    }
+
+    // MARK: - SignalStrength & Diagnostics
+
+    func testSignalStrengthScoringAndSNR() {
+        XCTAssertNil(SignalStrength(rssi: 0))
+        XCTAssertNil(SignalStrength(rssi: 10))
+
+        let excellent = SignalStrength(rssi: -48, noise: -92)
+        XCTAssertEqual(excellent?.bars, 4)
+        XCTAssertEqual(excellent?.quality, .excellent)
+        XCTAssertEqual(excellent?.percentage, 100)
+        XCTAssertEqual(excellent?.snr, 44)
+
+        let good = SignalStrength(rssi: -60, noise: -90)
+        XCTAssertEqual(good?.bars, 3)
+        XCTAssertEqual(good?.quality, .good)
+        XCTAssertEqual(good?.percentage, 80)
+        XCTAssertEqual(good?.snr, 30)
+
+        let fair = SignalStrength(rssi: -72, noise: 0)
+        XCTAssertEqual(fair?.bars, 2)
+        XCTAssertEqual(fair?.quality, .fair)
+        XCTAssertEqual(fair?.percentage, 56)
+        XCTAssertNil(fair?.snr)
+
+        let weak = SignalStrength(rssi: -85)
+        XCTAssertEqual(weak?.bars, 1)
+        XCTAssertEqual(weak?.quality, .weak)
+        XCTAssertEqual(weak?.percentage, 30)
+    }
+
+    func testWiFiAndConnectionDiagnosticsFormatting() {
+        let signal = SignalStrength(rssi: -54, noise: -91)
+        let wifi = WiFiDiagnostics(
+            ssid: "Office-5G",
+            signal: signal,
+            transmitRateMbps: 1200,
+            channelNumber: 36,
+            channelBand: "5 GHz",
+            channelWidth: "80 MHz",
+            phyMode: "Wi-Fi 6 (802.11ax)",
+            security: "WPA3 Personal"
+        )
+        XCTAssertEqual(wifi.channelSummary, "Ch 36 (5 GHz, 80 MHz)")
+        XCTAssertEqual(wifi.formattedTransmitRate, "1.2 Gbps")
+
+        let diag = ConnectionDiagnostics(
+            ipv4Address: "192.168.1.42",
+            routerAddress: "192.168.1.1",
+            dnsServers: ["1.1.1.1", "8.8.8.8"],
+            supportsIPv4: true,
+            supportsIPv6: false,
+            isExpensive: false,
+            isConstrained: false,
+            isVPNActive: true,
+            wifi: wifi
+        )
+        let connectivity = ConnectivitySnapshot(
+            status: .online,
+            interfaceKind: .wifi,
+            interfaceName: "en0",
+            latencyMs: 14
+        )
+        let report = diag.plainTextReport(connectivity: connectivity)
+        XCTAssertTrue(report.contains("Wi-Fi Network: Office-5G"))
+        XCTAssertTrue(report.contains("Signal: -54 dBm (Excellent, 92%)"))
+        XCTAssertTrue(report.contains("Link Speed: 1.2 Gbps"))
+        XCTAssertTrue(report.contains("Channel: Ch 36 (5 GHz, 80 MHz)"))
+        XCTAssertTrue(report.contains("IPv4: 192.168.1.42"))
+        XCTAssertTrue(report.contains("Router: 192.168.1.1"))
+        XCTAssertTrue(report.contains("DNS: 1.1.1.1, 8.8.8.8"))
+        XCTAssertTrue(report.contains("Flags: VPN"))
     }
 }

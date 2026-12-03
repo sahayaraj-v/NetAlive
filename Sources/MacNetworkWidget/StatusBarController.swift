@@ -136,14 +136,16 @@ final class StatusBarController: NSObject {
         }
         .store(in: &cancellables)
 
-        // If login-item status message appears/disappears while open, resize smoothly downward
-        // while keeping the panel's top edge and horizontal position locked.
-        Publishers.CombineLatest(
+        // If login-item banner, collapsible diagnostics, or diagnostic rows change height while open,
+        // resize cleanly downward while keeping the panel's top edge and horizontal position locked.
+        Publishers.CombineLatest4(
             launchAtLogin.$errorMessage,
-            launchAtLogin.$requiresApproval
+            launchAtLogin.$requiresApproval,
+            settings.$isDiagnosticsExpanded,
+            monitor.$diagnostics
         )
         .receive(on: RunLoop.main)
-        .sink { [weak self] _, _ in
+        .sink { [weak self] _, _, _, _ in
             self?.resizeOpenPanelKeepingTopPinned()
         }
         .store(in: &cancellables)
@@ -200,10 +202,9 @@ final class StatusBarController: NSObject {
         guard let button = statusItem.button, let buttonWindow = button.window else { return }
 
         launchAtLogin.refreshStatus()
+        monitor.refreshDiagnostics()
 
         let panelWidth = PopoverView.panelWidth
-        let panelHeight = measuredPanelHeight()
-
         let buttonFrameInWindow = button.convert(button.bounds, to: nil)
         let buttonFrameInScreen = buttonWindow.convertToScreen(buttonFrameInWindow)
         let screen = buttonWindow.screen ?? NSScreen.main ?? NSScreen.screens.first
@@ -211,14 +212,16 @@ final class StatusBarController: NSObject {
 
         // Always anchor cleanly below the menu bar (visibleFrame.maxY is the bottom edge of the menu bar).
         let topY = min(buttonFrameInScreen.minY, visibleFrame.maxY) - 6
-        let originY = max(visibleFrame.minY + 8, topY - panelHeight)
+        let maxHeight = max(260, topY - (visibleFrame.minY + 8))
+        let panelHeight = min(measuredPanelHeight(), maxHeight)
+        let originY = topY - panelHeight
 
         let idealX = buttonFrameInScreen.midX - (panelWidth / 2.0)
         let minX = visibleFrame.minX + 8
         let maxX = visibleFrame.maxX - panelWidth - 8
         let originX = min(max(idealX, minX), max(minX, maxX))
 
-        pinnedTopY = originY + panelHeight
+        pinnedTopY = topY
         panel.setFrame(NSRect(x: originX, y: originY, width: panelWidth, height: panelHeight), display: true)
         panel.makeKeyAndOrderFront(nil)
         Task { @MainActor [weak self] in
@@ -232,8 +235,12 @@ final class StatusBarController: NSObject {
     private func resizeOpenPanelKeepingTopPinned() {
         guard panel.isVisible, let topY = pinnedTopY else { return }
 
+        let screen = panel.screen ?? NSScreen.main ?? NSScreen.screens.first
+        let visibleMinY = (screen?.visibleFrame.minY ?? 0) + 8
+        let maxHeight = max(260, topY - visibleMinY)
+
         let panelWidth = PopoverView.panelWidth
-        let newHeight = measuredPanelHeight()
+        let newHeight = min(measuredPanelHeight(), maxHeight)
         let currentFrame = panel.frame
         let newOriginY = topY - newHeight
 
@@ -245,6 +252,7 @@ final class StatusBarController: NSObject {
     }
 
     private func measuredPanelHeight() -> CGFloat {
+        hostingController.view.layoutSubtreeIfNeeded()
         let size = hostingController.sizeThatFits(
             in: CGSize(width: PopoverView.panelWidth, height: 1200)
         )

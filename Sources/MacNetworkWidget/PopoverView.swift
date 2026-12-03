@@ -1,3 +1,4 @@
+import AppKit
 import NetworkWidgetCore
 import SwiftUI
 
@@ -11,11 +12,14 @@ struct PopoverView: View {
 
     let onQuit: () -> Void
 
+    @State private var copiedDiagnostics = false
+
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
             headerSection
             speedCardsSection
             SpeedSparklineView(history: monitor.history, unit: settings.speedUnit)
+            diagnosticsSection
             Divider()
             preferencesSection
             Divider()
@@ -42,7 +46,7 @@ struct PopoverView: View {
                     .foregroundStyle(statusColor)
             }
 
-            VStack(alignment: .leading, spacing: 2) {
+            VStack(alignment: .leading, spacing: 3) {
                 HStack(spacing: 6) {
                     Circle()
                         .fill(statusColor)
@@ -60,12 +64,30 @@ struct PopoverView: View {
                     }
                 }
 
-                Text(monitor.connectivity.interfaceSummary)
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
+                HStack(spacing: 6) {
+                    Text(headerSubtitle)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+
+                    if let signal = monitor.diagnostics.wifi?.signal {
+                        Text("•")
+                            .font(.caption2)
+                            .foregroundStyle(.tertiary)
+                        HStack(spacing: 4) {
+                            SignalBarsView(signal: signal)
+                            Text("\(signal.rssi) dBm")
+                                .font(.caption2)
+                                .monospacedDigit()
+                                .foregroundStyle(.secondary)
+                        }
+                        .help("Wi-Fi Signal: \(signal.formattedSummary)")
+                    }
+                }
             }
 
-            Spacer()
+            Spacer(minLength: 4)
 
             Button {
                 monitor.checkInternetNow()
@@ -76,6 +98,13 @@ struct PopoverView: View {
             .buttonStyle(.borderless)
             .help("Check internet connectivity now")
         }
+    }
+
+    private var headerSubtitle: String {
+        if let ssid = monitor.diagnostics.wifi?.ssid, !ssid.isEmpty {
+            return ssid
+        }
+        return monitor.connectivity.interfaceSummary
     }
 
     private var speedCardsSection: some View {
@@ -139,6 +168,195 @@ struct PopoverView: View {
                 .fill(Color.primary.opacity(0.05))
         )
     }
+
+    // MARK: - Collapsible Connection Diagnostics
+
+    private var diagnosticsSection: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 6) {
+                Button {
+                    settings.isDiagnosticsExpanded.toggle()
+                    if settings.isDiagnosticsExpanded {
+                        monitor.refreshDiagnostics()
+                    }
+                } label: {
+                    HStack(spacing: 6) {
+                        Image(systemName: "chevron.right")
+                            .font(.system(size: 10, weight: .semibold))
+                            .foregroundStyle(.secondary)
+                            .rotationEffect(.degrees(settings.isDiagnosticsExpanded ? 90 : 0))
+                        Text("Connection Diagnostics")
+                            .font(.subheadline)
+                            .fontWeight(.medium)
+                        Spacer()
+                        if !settings.isDiagnosticsExpanded, let quickBadge = collapsedDiagnosticsHint {
+                            Text(quickBadge)
+                                .font(.caption2)
+                                .monospacedDigit()
+                                .foregroundStyle(.tertiary)
+                                .lineLimit(1)
+                        }
+                    }
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+
+                if settings.isDiagnosticsExpanded {
+                    Button {
+                        copyDiagnosticsReport()
+                    } label: {
+                        Image(systemName: copiedDiagnostics ? "checkmark" : "doc.on.doc")
+                            .font(.system(size: 10.5, weight: .medium))
+                            .foregroundStyle(copiedDiagnostics ? Color.green : Color.secondary)
+                    }
+                    .buttonStyle(.borderless)
+                    .help("Copy diagnostic report")
+                }
+            }
+
+            if settings.isDiagnosticsExpanded {
+                diagnosticsDetailsCard
+            }
+        }
+    }
+
+    private var collapsedDiagnosticsHint: String? {
+        if let signal = monitor.diagnostics.wifi?.signal {
+            return "\(signal.quality.rawValue) • \(signal.percentage)%"
+        }
+        if let ip = monitor.diagnostics.ipv4Address {
+            return ip
+        }
+        return nil
+    }
+
+    private var diagnosticsDetailsCard: some View {
+        let diag = monitor.diagnostics
+
+        return VStack(alignment: .leading, spacing: 6) {
+            if let wifi = diag.wifi {
+                if let ssid = wifi.ssid, !ssid.isEmpty {
+                    diagnosticRow(label: "Wi-Fi", value: ssid)
+                }
+                if let signal = wifi.signal {
+                    HStack(spacing: 6) {
+                        Text("Signal")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                        Spacer()
+                        SignalBarsView(signal: signal)
+                        Text("\(signal.rssi) dBm (\(signal.quality.rawValue), \(signal.percentage)%)")
+                            .font(.caption)
+                            .monospacedDigit()
+                            .lineLimit(1)
+                    }
+                    if let noise = signal.noise, let snr = signal.snr {
+                        diagnosticRow(label: "Noise / SNR", value: "\(noise) dBm / \(snr) dB")
+                    }
+                }
+                if let rate = wifi.formattedTransmitRate {
+                    diagnosticRow(label: "Link Speed", value: rate)
+                }
+                if let phy = wifi.phyMode {
+                    diagnosticRow(label: "Standard", value: phy)
+                }
+                if let channel = wifi.channelSummary {
+                    diagnosticRow(label: "Channel", value: channel)
+                }
+                if let security = wifi.security {
+                    diagnosticRow(label: "Security", value: security)
+                }
+                Divider()
+                    .opacity(0.6)
+                    .padding(.vertical, 1)
+            }
+
+            diagnosticRow(label: "Interface", value: monitor.connectivity.interfaceSummary)
+
+            if let ipv4 = diag.ipv4Address {
+                diagnosticRow(label: "Local IP", value: ipv4)
+            }
+            if let ipv6 = diag.ipv6Address {
+                diagnosticRow(label: "IPv6", value: ipv6)
+            }
+            if let router = diag.routerAddress {
+                diagnosticRow(label: "Router", value: router)
+            }
+            if !diag.dnsServers.isEmpty {
+                diagnosticRow(
+                    label: "DNS",
+                    value: diag.dnsServers.prefix(2).joined(separator: ", ")
+                )
+            }
+            if let latency = monitor.connectivity.latencyMs, monitor.connectivity.status == .online {
+                diagnosticRow(label: "Latency", value: "\(latency) ms")
+            }
+
+            if diag.isVPNActive || diag.isExpensive || diag.isConstrained || diag.supportsIPv4 || diag.supportsIPv6 {
+                HStack(spacing: 5) {
+                    if diag.supportsIPv4 {
+                        diagnosticBadge("IPv4", tint: .secondary)
+                    }
+                    if diag.supportsIPv6 {
+                        diagnosticBadge("IPv6", tint: .secondary)
+                    }
+                    if diag.isVPNActive {
+                        diagnosticBadge("VPN", tint: .accentColor)
+                    }
+                    if diag.isExpensive {
+                        diagnosticBadge("Metered", tint: .orange)
+                    }
+                    if diag.isConstrained {
+                        diagnosticBadge("Low Data", tint: .orange)
+                    }
+                    Spacer()
+                }
+                .padding(.top, 2)
+            }
+        }
+        .padding(10)
+        .background(
+            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                .fill(Color.primary.opacity(0.045))
+        )
+    }
+
+    private func diagnosticRow(label: String, value: String) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: 8) {
+            Text(label)
+                .font(.caption)
+                .foregroundStyle(.secondary)
+            Spacer(minLength: 8)
+            Text(value)
+                .font(.caption)
+                .monospacedDigit()
+                .lineLimit(1)
+                .truncationMode(.middle)
+                .textSelection(.enabled)
+        }
+    }
+
+    private func diagnosticBadge(_ text: String, tint: Color) -> some View {
+        Text(text)
+            .font(.system(size: 9.5, weight: .medium))
+            .padding(.horizontal, 6)
+            .padding(.vertical, 2)
+            .background(Capsule().fill(tint.opacity(0.14)))
+            .foregroundStyle(tint)
+    }
+
+    private func copyDiagnosticsReport() {
+        let report = monitor.diagnostics.plainTextReport(connectivity: monitor.connectivity)
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(report, forType: .string)
+        copiedDiagnostics = true
+        Task { @MainActor in
+            try? await Task.sleep(nanoseconds: 1_500_000_000)
+            copiedDiagnostics = false
+        }
+    }
+
+    // MARK: - Preferences & Footer
 
     private var preferencesSection: some View {
         VStack(alignment: .leading, spacing: 10) {

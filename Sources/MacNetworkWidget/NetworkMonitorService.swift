@@ -3,10 +3,12 @@ import Foundation
 import Network
 import NetworkWidgetCore
 
-/// Coordinates real-time network path observation, active internet probes, and throughput sampling.
+/// Coordinates real-time network path observation, active internet probes,
+/// connection diagnostics (Wi-Fi/IP/DNS), and throughput sampling.
 @MainActor
 final class NetworkMonitorService: ObservableObject {
     @Published private(set) var connectivity: ConnectivitySnapshot = ConnectivitySnapshot(status: .checking)
+    @Published private(set) var diagnostics: ConnectionDiagnostics = .empty
     @Published private(set) var currentSpeed: SpeedSample = .zero
     @Published private(set) var history: SpeedHistory = SpeedHistory(capacity: 60)
     @Published private(set) var totalDownloadedBytes: UInt64 = 0
@@ -17,12 +19,15 @@ final class NetworkMonitorService: ObservableObject {
     private let probe = InternetProbe()
     private let pathMonitor = NWPathMonitor()
     private let pathQueue = DispatchQueue(label: "com.macnetworkwidget.pathmonitor", qos: .utility)
+    private let diagnosticsQueue = DispatchQueue(label: "com.macnetworkwidget.diagnostics", qos: .utility)
 
     private var speedTimer: Timer?
     private var probeLoopTask: Task<Void, Never>?
     private var immediateProbeTask: Task<Void, Never>?
     private var settingsCancellable: AnyCancellable?
     private var hasSatisfiedPath: Bool = false
+    private var latestPathAttributes: ConnectionDiagnosticsReader.PathAttributes = .disconnected
+    private var lastDiagnosticsRefresh: TimeInterval = 0
 
     init(settings: AppSettings) {
         self.settings = settings
@@ -58,8 +63,10 @@ final class NetworkMonitorService: ObservableObject {
         pathMonitor.cancel()
     }
 
-    /// Triggers an immediate internet reachability probe.
+    /// Triggers an immediate internet reachability probe and refreshes diagnostics.
     func checkInternetNow() {
+        refreshDiagnostics()
+
         guard hasSatisfiedPath else {
             connectivity.status = .offline
             connectivity.latencyMs = nil
@@ -70,6 +77,22 @@ final class NetworkMonitorService: ObservableObject {
         immediateProbeTask?.cancel()
         immediateProbeTask = Task { [weak self] in
             await self?.runInternetProbe(showCheckingState: true)
+        }
+    }
+
+    /// Refreshes Wi-Fi signal strength, IP addresses, router, and DNS diagnostics off the main thread.
+    func refreshDiagnostics() {
+        let attributes = latestPathAttributes
+        lastDiagnosticsRefresh = ProcessInfo.processInfo.systemUptime
+
+        diagnosticsQueue.async { [weak self] in
+            let snapshot = ConnectionDiagnosticsReader.read(attributes: attributes)
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                if self.diagnostics != snapshot {
+                    self.diagnostics = snapshot
+                }
+            }
         }
     }
 
@@ -86,20 +109,27 @@ final class NetworkMonitorService: ObservableObject {
     private func startPathMonitor() {
         pathMonitor.pathUpdateHandler = { [weak self] path in
             let isSatisfied = (path.status == .satisfied)
-            let (kind, name) = Self.extractInterfaceInfo(from: path)
+            let attributes = Self.extractPathAttributes(from: path)
 
             Task { @MainActor [weak self] in
-                self?.handlePathUpdate(isSatisfied: isSatisfied, kind: kind, name: name)
+                self?.handlePathUpdate(isSatisfied: isSatisfied, attributes: attributes)
             }
         }
         pathMonitor.start(queue: pathQueue)
     }
 
-    private func handlePathUpdate(isSatisfied: Bool, kind: NetworkInterfaceKind, name: String?) {
+    private func handlePathUpdate(
+        isSatisfied: Bool,
+        attributes: ConnectionDiagnosticsReader.PathAttributes
+    ) {
         let wasSatisfied = hasSatisfiedPath
         hasSatisfiedPath = isSatisfied
-        connectivity.interfaceKind = kind
-        connectivity.interfaceName = name
+        latestPathAttributes = attributes
+
+        connectivity.interfaceKind = attributes.interfaceKind
+        connectivity.interfaceName = attributes.interfaceName
+
+        refreshDiagnostics()
 
         if !isSatisfied {
             immediateProbeTask?.cancel()
@@ -177,25 +207,44 @@ final class NetworkMonitorService: ObservableObject {
         totalDownloadedBytes = speedCalculator.totalDownloadedBytes
         totalUploadedBytes = speedCalculator.totalUploadedBytes
         history.append(sample)
+
+        // Periodically refresh Wi-Fi signal strength and link diagnostics (every ~3 seconds).
+        if now - lastDiagnosticsRefresh >= 3.0 {
+            refreshDiagnostics()
+        }
     }
 
-    private nonisolated static func extractInterfaceInfo(from path: NWPath) -> (NetworkInterfaceKind, String?) {
+    private nonisolated static func extractPathAttributes(
+        from path: NWPath
+    ) -> ConnectionDiagnosticsReader.PathAttributes {
         guard path.status == .satisfied else {
-            return (.none, nil)
+            return .disconnected
         }
 
+        let kind: NetworkInterfaceKind
+        let interfaceName: String?
+
         if path.usesInterfaceType(.wifi) {
-            let iface = path.availableInterfaces.first(where: { $0.type == .wifi })
-            return (.wifi, iface?.name)
+            kind = .wifi
+            interfaceName = path.availableInterfaces.first(where: { $0.type == .wifi })?.name
         } else if path.usesInterfaceType(.wiredEthernet) {
-            let iface = path.availableInterfaces.first(where: { $0.type == .wiredEthernet })
-            return (.ethernet, iface?.name)
+            kind = .ethernet
+            interfaceName = path.availableInterfaces.first(where: { $0.type == .wiredEthernet })?.name
         } else if path.usesInterfaceType(.cellular) {
-            let iface = path.availableInterfaces.first(where: { $0.type == .cellular })
-            return (.cellular, iface?.name)
+            kind = .cellular
+            interfaceName = path.availableInterfaces.first(where: { $0.type == .cellular })?.name
         } else {
-            let iface = path.availableInterfaces.first
-            return (.other, iface?.name)
+            kind = .other
+            interfaceName = path.availableInterfaces.first?.name
         }
+
+        return ConnectionDiagnosticsReader.PathAttributes(
+            interfaceKind: kind,
+            interfaceName: interfaceName,
+            supportsIPv4: path.supportsIPv4,
+            supportsIPv6: path.supportsIPv6,
+            isExpensive: path.isExpensive,
+            isConstrained: path.isConstrained
+        )
     }
 }

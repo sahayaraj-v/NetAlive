@@ -8,6 +8,7 @@ public final class AppSettings: ObservableObject {
         static let speedUnit = "com.macnetworkwidget.speedUnit"
         static let menuBarLayout = "com.macnetworkwidget.menuBarLayout"
         static let refreshInterval = "com.macnetworkwidget.refreshInterval"
+        static let isDiagnosticsExpanded = "com.macnetworkwidget.isDiagnosticsExpanded"
     }
 
     private let defaults: UserDefaults
@@ -27,6 +28,12 @@ public final class AppSettings: ObservableObject {
     @Published public var refreshInterval: RefreshInterval {
         didSet {
             defaults.set(refreshInterval.rawValue, forKey: Keys.refreshInterval)
+        }
+    }
+
+    @Published public var isDiagnosticsExpanded: Bool {
+        didSet {
+            defaults.set(isDiagnosticsExpanded, forKey: Keys.isDiagnosticsExpanded)
         }
     }
 
@@ -53,5 +60,7 @@ public final class AppSettings: ObservableObject {
         } else {
             self.refreshInterval = .oneSecond
         }
+
+        self.isDiagnosticsExpanded = defaults.bool(forKey: Keys.isDiagnosticsExpanded)
     }
 }
