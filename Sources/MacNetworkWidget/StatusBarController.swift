@@ -29,6 +29,7 @@ final class StatusBarController: NSObject {
     private var cancellables: Set<AnyCancellable> = []
     private var globalClickMonitor: Any?
     private var localKeyMonitor: Any?
+    private var portsRefreshTimer: Timer?
     private var pinnedTopY: CGFloat?
 
     init(
@@ -50,10 +51,11 @@ final class StatusBarController: NSObject {
             launchAtLogin: launchAtLogin,
             onQuit: {
                 NSApplication.shared.terminate(nil)
-            }
+            },
+            onLayoutChange: {}
         )
         let hostingController = NSHostingController(rootView: rootView)
-        hostingController.sizingOptions = .preferredContentSize
+        hostingController.sizingOptions = []
         self.hostingController = hostingController
 
         let panel = FloatingMenuPanel(
@@ -101,6 +103,18 @@ final class StatusBarController: NSObject {
     }
 
     private func configurePanelContent() {
+        hostingController.rootView = PopoverView(
+            monitor: monitor,
+            settings: settings,
+            launchAtLogin: launchAtLogin,
+            onQuit: {
+                NSApplication.shared.terminate(nil)
+            },
+            onLayoutChange: { [weak self] in
+                self?.resizeOpenPanelKeepingTopPinned()
+            }
+        )
+
         let visualEffect = NSVisualEffectView()
         visualEffect.material = .popover
         visualEffect.blendingMode = .behindWindow
@@ -136,19 +150,22 @@ final class StatusBarController: NSObject {
         }
         .store(in: &cancellables)
 
-        // If login-item banner, collapsible diagnostics, or diagnostic rows change height while open,
+        // Whenever expandable sections or dynamic content change height while open,
         // resize cleanly downward while keeping the panel's top edge and horizontal position locked.
-        Publishers.CombineLatest4(
-            launchAtLogin.$errorMessage,
-            launchAtLogin.$requiresApproval,
-            settings.$isDiagnosticsExpanded,
-            monitor.$diagnostics
-        )
-        .receive(on: RunLoop.main)
-        .sink { [weak self] _, _, _, _ in
-            self?.resizeOpenPanelKeepingTopPinned()
-        }
-        .store(in: &cancellables)
+        let layoutTriggers: [AnyPublisher<Void, Never>] = [
+            launchAtLogin.$errorMessage.map { _ in () }.eraseToAnyPublisher(),
+            launchAtLogin.$requiresApproval.map { _ in () }.eraseToAnyPublisher(),
+            settings.$isDiagnosticsExpanded.map { _ in () }.eraseToAnyPublisher(),
+            settings.$isPortsExpanded.map { _ in () }.eraseToAnyPublisher(),
+            monitor.$diagnostics.map { _ in () }.eraseToAnyPublisher(),
+            monitor.$localPorts.map { _ in () }.eraseToAnyPublisher()
+        ]
+        Publishers.MergeMany(layoutTriggers)
+            .receive(on: RunLoop.main)
+            .sink { [weak self] in
+                self?.resizeOpenPanelKeepingTopPinned()
+            }
+            .store(in: &cancellables)
     }
 
     private func refreshStatusBar() {
@@ -203,6 +220,7 @@ final class StatusBarController: NSObject {
 
         launchAtLogin.refreshStatus()
         monitor.refreshDiagnostics()
+        monitor.refreshLocalPorts()
 
         let panelWidth = PopoverView.panelWidth
         let buttonFrameInWindow = button.convert(button.bounds, to: nil)
@@ -230,6 +248,7 @@ final class StatusBarController: NSObject {
         }
 
         installDismissMonitors()
+        startPortsRefreshTimer()
     }
 
     private func resizeOpenPanelKeepingTopPinned() {
@@ -259,7 +278,22 @@ final class StatusBarController: NSObject {
         return max(260, ceil(size.height))
     }
 
+    private func startPortsRefreshTimer() {
+        portsRefreshTimer?.invalidate()
+        let timer = Timer(timeInterval: 5.0, repeats: true) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                guard let self, self.panel.isVisible, self.settings.isPortsExpanded else { return }
+                self.monitor.refreshLocalPorts()
+            }
+        }
+        timer.tolerance = 0.5
+        RunLoop.main.add(timer, forMode: .common)
+        portsRefreshTimer = timer
+    }
+
     private func closePanel() {
+        portsRefreshTimer?.invalidate()
+        portsRefreshTimer = nil
         removeDismissMonitors()
         pinnedTopY = nil
         panel.orderOut(nil)

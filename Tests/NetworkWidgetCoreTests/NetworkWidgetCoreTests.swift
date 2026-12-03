@@ -271,4 +271,83 @@ final class NetworkWidgetCoreTests: XCTestCase {
         XCTAssertTrue(report.contains("DNS: 1.1.1.1, 8.8.8.8"))
         XCTAssertTrue(report.contains("Flags: VPN"))
     }
+
+    // MARK: - LsofPortParser
+
+    func testLsofPortParserHandlesListeningActiveIPv6UDPAndEscapes() {
+        let sampleOutput = """
+        p101
+        cControl\\x20Center
+        f10
+        PTCP
+        n*:5000
+        TST=LISTEN
+        f11
+        PTCP
+        n*:5000
+        TST=LISTEN
+        p202
+        cnode
+        f20
+        PTCP
+        n[::1]:3000
+        TST=LISTEN
+        f21
+        PTCP
+        n192.168.1.42:54120->142.250.190.14:443
+        TST=ESTABLISHED
+        p303
+        cmDNSResponder
+        f30
+        PUDP
+        n*:5353
+        f31
+        PUDP
+        n*:*
+        """
+
+        let parsed = LsofPortParser.parse(sampleOutput)
+        // Expect 4 unique valid entries (*:* ignored, duplicate Control Center :5000 deduped).
+        XCTAssertEqual(parsed.count, 4)
+
+        // Listening ports come first sorted ascending by port: 3000, 5000, 5353.
+        XCTAssertEqual(parsed[0].localPort, 3000)
+        XCTAssertEqual(parsed[0].localAddress, "::1")
+        XCTAssertEqual(parsed[0].bindScopeLabel, "Localhost")
+        XCTAssertEqual(parsed[0].processName, "node")
+        XCTAssertTrue(parsed[0].isListening)
+
+        XCTAssertEqual(parsed[1].localPort, 5000)
+        XCTAssertEqual(parsed[1].processName, "Control Center")
+        XCTAssertEqual(parsed[1].bindScopeLabel, "All interfaces")
+        XCTAssertTrue(parsed[1].isListening)
+
+        XCTAssertEqual(parsed[2].localPort, 5353)
+        XCTAssertEqual(parsed[2].protocolType, .udp)
+        XCTAssertTrue(parsed[2].isListening)
+
+        // Active established TCP connection comes after listening ports.
+        XCTAssertEqual(parsed[3].localPort, 54120)
+        XCTAssertEqual(parsed[3].remoteEndpoint, "142.250.190.14:443")
+        XCTAssertEqual(parsed[3].state, .established)
+        XCTAssertTrue(parsed[3].isActiveConnection)
+        XCTAssertFalse(parsed[3].isListening)
+    }
+
+    @MainActor
+    func testAppSettingsPersistsPortsExpanded() {
+        let suiteName = "com.macnetworkwidget.tests.ports.\(UUID().uuidString)"
+        guard let defaults = UserDefaults(suiteName: suiteName) else {
+            XCTFail("Failed to create isolated UserDefaults suite")
+            return
+        }
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let settings = AppSettings(defaults: defaults)
+        XCTAssertFalse(settings.isPortsExpanded)
+
+        settings.isPortsExpanded = true
+        let reloaded = AppSettings(defaults: defaults)
+        XCTAssertTrue(reloaded.isPortsExpanded)
+    }
 }

@@ -9,6 +9,7 @@ public final class AppSettings: ObservableObject {
         static let menuBarLayout = "com.macnetworkwidget.menuBarLayout"
         static let refreshInterval = "com.macnetworkwidget.refreshInterval"
         static let isDiagnosticsExpanded = "com.macnetworkwidget.isDiagnosticsExpanded"
+        static let isPortsExpanded = "com.macnetworkwidget.isPortsExpanded"
     }
 
     private let defaults: UserDefaults
@@ -37,6 +38,12 @@ public final class AppSettings: ObservableObject {
         }
     }
 
+    @Published public var isPortsExpanded: Bool {
+        didSet {
+            defaults.set(isPortsExpanded, forKey: Keys.isPortsExpanded)
+        }
+    }
+
     public init(defaults: UserDefaults = .standard) {
         self.defaults = defaults
 
@@ -62,5 +69,6 @@ public final class AppSettings: ObservableObject {
         }
 
         self.isDiagnosticsExpanded = defaults.bool(forKey: Keys.isDiagnosticsExpanded)
+        self.isPortsExpanded = defaults.bool(forKey: Keys.isPortsExpanded)
     }
 }

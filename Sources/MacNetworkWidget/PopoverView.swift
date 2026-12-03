@@ -11,8 +11,11 @@ struct PopoverView: View {
     @ObservedObject var launchAtLogin: LaunchAtLoginManager
 
     let onQuit: () -> Void
+    let onLayoutChange: () -> Void
 
     @State private var copiedDiagnostics = false
+    @State private var copiedPorts = false
+    @State private var portsFilter: PortsFilter = .listening
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
@@ -20,6 +23,7 @@ struct PopoverView: View {
             speedCardsSection
             SpeedSparklineView(history: monitor.history, unit: settings.speedUnit)
             diagnosticsSection
+            portsSection
             Divider()
             preferencesSection
             Divider()
@@ -353,6 +357,233 @@ struct PopoverView: View {
         Task { @MainActor in
             try? await Task.sleep(nanoseconds: 1_500_000_000)
             copiedDiagnostics = false
+        }
+    }
+
+    // MARK: - Collapsible Open & Active Ports
+
+    private var listeningPortsCount: Int {
+        monitor.localPorts.reduce(0) { $0 + ($1.isListening ? 1 : 0) }
+    }
+
+    private var activeConnectionsCount: Int {
+        monitor.localPorts.reduce(0) { $0 + ($1.isActiveConnection ? 1 : 0) }
+    }
+
+    private var filteredPorts: [LocalPortEntry] {
+        switch portsFilter {
+        case .listening:
+            return monitor.localPorts.filter(\.isListening)
+        case .active:
+            return monitor.localPorts.filter(\.isActiveConnection)
+        case .all:
+            return monitor.localPorts
+        }
+    }
+
+    private var collapsedPortsHint: String? {
+        let listening = listeningPortsCount
+        let active = activeConnectionsCount
+        if listening == 0 && active == 0 {
+            return monitor.isLoadingPorts ? "Scanning…" : nil
+        }
+        if listening > 0 && active > 0 {
+            return "\(listening) open • \(active) active"
+        }
+        if listening > 0 {
+            return "\(listening) open"
+        }
+        return "\(active) active"
+    }
+
+    private var portsSection: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 6) {
+                Button {
+                    settings.isPortsExpanded.toggle()
+                    if settings.isPortsExpanded {
+                        monitor.refreshLocalPorts()
+                    }
+                } label: {
+                    HStack(spacing: 6) {
+                        Image(systemName: "chevron.right")
+                            .font(.system(size: 10, weight: .semibold))
+                            .foregroundStyle(.secondary)
+                            .rotationEffect(.degrees(settings.isPortsExpanded ? 90 : 0))
+                        Text("Open & Active Ports")
+                            .font(.subheadline)
+                            .fontWeight(.medium)
+                        Spacer()
+                        if !settings.isPortsExpanded, let hint = collapsedPortsHint {
+                            Text(hint)
+                                .font(.caption2)
+                                .monospacedDigit()
+                                .foregroundStyle(.tertiary)
+                                .lineLimit(1)
+                        }
+                    }
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+
+                if settings.isPortsExpanded {
+                    Button {
+                        monitor.refreshLocalPorts()
+                    } label: {
+                        Image(systemName: "arrow.clockwise")
+                            .font(.system(size: 10.5, weight: .medium))
+                            .foregroundStyle(.secondary)
+                    }
+                    .buttonStyle(.borderless)
+                    .disabled(monitor.isLoadingPorts)
+                    .help("Rescan local ports")
+
+                    Button {
+                        copyPortsReport()
+                    } label: {
+                        Image(systemName: copiedPorts ? "checkmark" : "doc.on.doc")
+                            .font(.system(size: 10.5, weight: .medium))
+                            .foregroundStyle(copiedPorts ? Color.green : Color.secondary)
+                    }
+                    .buttonStyle(.borderless)
+                    .help("Copy visible ports list")
+                }
+            }
+
+            if settings.isPortsExpanded {
+                portsDetailsCard
+            }
+        }
+    }
+
+    private var portsDetailsCard: some View {
+        let items = filteredPorts
+        let listHeight = min(max(CGFloat(items.count) * 34.0, 44.0), 168.0)
+
+        return VStack(alignment: .leading, spacing: 8) {
+            Picker("", selection: $portsFilter) {
+                Text("Open (\(listeningPortsCount))").tag(PortsFilter.listening)
+                Text("Active (\(activeConnectionsCount))").tag(PortsFilter.active)
+                Text("All (\(monitor.localPorts.count))").tag(PortsFilter.all)
+            }
+            .labelsHidden()
+            .pickerStyle(.segmented)
+            .controlSize(.small)
+            .onChange(of: portsFilter) { _ in
+                Task { @MainActor in
+                    onLayoutChange()
+                }
+            }
+
+            if items.isEmpty {
+                HStack {
+                    Spacer()
+                    Text(monitor.isLoadingPorts ? "Scanning local ports…" : emptyPortsMessage)
+                        .font(.caption)
+                        .foregroundStyle(.tertiary)
+                        .padding(.vertical, 10)
+                    Spacer()
+                }
+            } else {
+                ScrollView(.vertical, showsIndicators: true) {
+                    LazyVStack(alignment: .leading, spacing: 5) {
+                        ForEach(items) { entry in
+                            portRow(entry)
+                        }
+                    }
+                    .padding(.vertical, 1)
+                }
+                .frame(height: listHeight)
+            }
+        }
+        .padding(10)
+        .background(
+            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                .fill(Color.primary.opacity(0.045))
+        )
+    }
+
+    private var emptyPortsMessage: String {
+        switch portsFilter {
+        case .listening:
+            return "No open listening ports"
+        case .active:
+            return "No active connections"
+        case .all:
+            return "No local sockets found"
+        }
+    }
+
+    private func portRow(_ entry: LocalPortEntry) -> some View {
+        HStack(alignment: .center, spacing: 7) {
+            Text(entry.protocolType.rawValue)
+                .font(.system(size: 8.5, weight: .semibold, design: .monospaced))
+                .padding(.horizontal, 4.5)
+                .padding(.vertical, 2)
+                .background(
+                    RoundedRectangle(cornerRadius: 4, style: .continuous)
+                        .fill((entry.protocolType == .tcp ? Color.accentColor : Color.purple).opacity(0.16))
+                )
+                .foregroundStyle(entry.protocolType == .tcp ? Color.accentColor : Color.purple)
+
+            VStack(alignment: .leading, spacing: 1) {
+                HStack(spacing: 4) {
+                    Text(":\(entry.localPort)")
+                        .font(.system(size: 11.5, weight: .semibold, design: .monospaced))
+                    Text(entry.processName)
+                        .font(.caption)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                }
+
+                if let remote = entry.remoteEndpoint {
+                    Text("→ \(remote)")
+                        .font(.system(size: 9.5, design: .monospaced))
+                        .foregroundStyle(.tertiary)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                } else {
+                    Text(entry.bindScopeLabel)
+                        .font(.system(size: 9.5))
+                        .foregroundStyle(.tertiary)
+                        .lineLimit(1)
+                }
+            }
+
+            Spacer(minLength: 4)
+
+            Text("PID \(entry.pid)")
+                .font(.system(size: 9.5, design: .monospaced))
+                .foregroundStyle(.tertiary)
+        }
+        .frame(minHeight: 28)
+        .help(portTooltip(entry))
+    }
+
+    private func portTooltip(_ entry: LocalPortEntry) -> String {
+        var parts = [
+            "\(entry.protocolType.rawValue) \(entry.localAddress):\(entry.localPort)",
+            "State: \(entry.state.label)",
+            "Process: \(entry.processName) (PID \(entry.pid))"
+        ]
+        if let remote = entry.remoteEndpoint {
+            parts.insert("Remote: \(remote)", at: 1)
+        }
+        return parts.joined(separator: "\n")
+    }
+
+    private func copyPortsReport() {
+        let lines = filteredPorts.map { entry -> String in
+            let endpoint = entry.remoteEndpoint.map { "\(entry.localAddress):\(entry.localPort) -> \($0)" }
+                ?? "\(entry.localAddress):\(entry.localPort)"
+            return "\(entry.protocolType.rawValue)\t\(endpoint)\t\(entry.state.label)\t\(entry.processName) (PID \(entry.pid))"
+        }
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(lines.joined(separator: "\n"), forType: .string)
+        copiedPorts = true
+        Task { @MainActor in
+            try? await Task.sleep(nanoseconds: 1_500_000_000)
+            copiedPorts = false
         }
     }
 

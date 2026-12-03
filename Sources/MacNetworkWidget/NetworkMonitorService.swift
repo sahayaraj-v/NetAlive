@@ -9,6 +9,8 @@ import NetworkWidgetCore
 final class NetworkMonitorService: ObservableObject {
     @Published private(set) var connectivity: ConnectivitySnapshot = ConnectivitySnapshot(status: .checking)
     @Published private(set) var diagnostics: ConnectionDiagnostics = .empty
+    @Published private(set) var localPorts: [LocalPortEntry] = []
+    @Published private(set) var isLoadingPorts: Bool = false
     @Published private(set) var currentSpeed: SpeedSample = .zero
     @Published private(set) var history: SpeedHistory = SpeedHistory(capacity: 60)
     @Published private(set) var totalDownloadedBytes: UInt64 = 0
@@ -20,6 +22,7 @@ final class NetworkMonitorService: ObservableObject {
     private let pathMonitor = NWPathMonitor()
     private let pathQueue = DispatchQueue(label: "com.macnetworkwidget.pathmonitor", qos: .utility)
     private let diagnosticsQueue = DispatchQueue(label: "com.macnetworkwidget.diagnostics", qos: .utility)
+    private let portsQueue = DispatchQueue(label: "com.macnetworkwidget.ports", qos: .utility)
 
     private var speedTimer: Timer?
     private var probeLoopTask: Task<Void, Never>?
@@ -91,6 +94,23 @@ final class NetworkMonitorService: ObservableObject {
                 guard let self else { return }
                 if self.diagnostics != snapshot {
                     self.diagnostics = snapshot
+                }
+            }
+        }
+    }
+
+    /// Scans open (listening) and active local TCP/UDP ports off the main thread.
+    func refreshLocalPorts() {
+        guard !isLoadingPorts else { return }
+        isLoadingPorts = true
+
+        portsQueue.async { [weak self] in
+            let entries = LocalPortsReader.readPorts()
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                self.isLoadingPorts = false
+                if self.localPorts != entries {
+                    self.localPorts = entries
                 }
             }
         }
