@@ -158,7 +158,8 @@ final class StatusBarController: NSObject {
             settings.$isDiagnosticsExpanded.map { _ in () }.eraseToAnyPublisher(),
             settings.$isPortsExpanded.map { _ in () }.eraseToAnyPublisher(),
             monitor.$diagnostics.map { _ in () }.eraseToAnyPublisher(),
-            monitor.$localPorts.map { _ in () }.eraseToAnyPublisher()
+            monitor.$localPorts.map { _ in () }.eraseToAnyPublisher(),
+            monitor.$portActionMessage.map { _ in () }.eraseToAnyPublisher()
         ]
         Publishers.MergeMany(layoutTriggers)
             .receive(on: RunLoop.main)

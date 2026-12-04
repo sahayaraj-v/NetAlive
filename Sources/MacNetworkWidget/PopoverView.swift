@@ -16,6 +16,10 @@ struct PopoverView: View {
     @State private var copiedDiagnostics = false
     @State private var copiedPorts = false
     @State private var portsFilter: PortsFilter = .listening
+    @State private var confirmingPID: Int?
+    @State private var confirmResetTask: Task<Void, Never>?
+
+    private let currentProcessID = Int(ProcessInfo.processInfo.processIdentifier)
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
@@ -495,6 +499,13 @@ struct PopoverView: View {
                 }
                 .frame(height: listHeight)
             }
+
+            if let message = monitor.portActionMessage {
+                Text(message)
+                    .font(.caption2)
+                    .foregroundStyle(.orange)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
         }
         .padding(10)
         .background(
@@ -515,7 +526,11 @@ struct PopoverView: View {
     }
 
     private func portRow(_ entry: LocalPortEntry) -> some View {
-        HStack(alignment: .center, spacing: 7) {
+        let isSelfProcess = (entry.pid == currentProcessID)
+        let isTerminating = monitor.terminatingPIDs.contains(entry.pid)
+        let isConfirming = (confirmingPID == entry.pid)
+
+        return HStack(alignment: .center, spacing: 6) {
             Text(entry.protocolType.rawValue)
                 .font(.system(size: 8.5, weight: .semibold, design: .monospaced))
                 .padding(.horizontal, 4.5)
@@ -552,12 +567,59 @@ struct PopoverView: View {
 
             Spacer(minLength: 4)
 
-            Text("PID \(entry.pid)")
-                .font(.system(size: 9.5, design: .monospaced))
-                .foregroundStyle(.tertiary)
+            if !isConfirming {
+                Text("PID \(entry.pid)")
+                    .font(.system(size: 9.5, design: .monospaced))
+                    .foregroundStyle(.tertiary)
+            }
+
+            if isTerminating {
+                ProgressView()
+                    .controlSize(.mini)
+                    .frame(width: 18, height: 18)
+            } else if isConfirming {
+                Button {
+                    let force = NSEvent.modifierFlags.contains(.option)
+                    confirmResetTask?.cancel()
+                    confirmingPID = nil
+                    monitor.closeProcess(pid: entry.pid, processName: entry.processName, force: force)
+                } label: {
+                    Text("Close")
+                        .font(.system(size: 9.5, weight: .semibold))
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 2)
+                        .background(Capsule().fill(Color.red))
+                }
+                .buttonStyle(.plain)
+                .help("Click to close \(entry.processName) (PID \(entry.pid)) • ⌥-click to force quit")
+            } else {
+                Button {
+                    armCloseConfirmation(for: entry.pid)
+                } label: {
+                    Image(systemName: "xmark.circle.fill")
+                        .font(.system(size: 12))
+                        .foregroundStyle(isSelfProcess ? Color.secondary.opacity(0.3) : Color.secondary.opacity(0.75))
+                }
+                .buttonStyle(.plain)
+                .disabled(isSelfProcess)
+                .help(isSelfProcess ? "Use Quit below to close MacNetworkWidget" : "Close \(entry.processName) (PID \(entry.pid))")
+            }
         }
         .frame(minHeight: 28)
         .help(portTooltip(entry))
+    }
+
+    private func armCloseConfirmation(for pid: Int) {
+        confirmingPID = pid
+        confirmResetTask?.cancel()
+        confirmResetTask = Task { @MainActor in
+            try? await Task.sleep(nanoseconds: 3_500_000_000)
+            guard !Task.isCancelled else { return }
+            if confirmingPID == pid {
+                confirmingPID = nil
+            }
+        }
     }
 
     private func portTooltip(_ entry: LocalPortEntry) -> String {

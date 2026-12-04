@@ -11,6 +11,8 @@ final class NetworkMonitorService: ObservableObject {
     @Published private(set) var diagnostics: ConnectionDiagnostics = .empty
     @Published private(set) var localPorts: [LocalPortEntry] = []
     @Published private(set) var isLoadingPorts: Bool = false
+    @Published private(set) var terminatingPIDs: Set<Int> = []
+    @Published private(set) var portActionMessage: String?
     @Published private(set) var currentSpeed: SpeedSample = .zero
     @Published private(set) var history: SpeedHistory = SpeedHistory(capacity: 60)
     @Published private(set) var totalDownloadedBytes: UInt64 = 0
@@ -27,6 +29,7 @@ final class NetworkMonitorService: ObservableObject {
     private var speedTimer: Timer?
     private var probeLoopTask: Task<Void, Never>?
     private var immediateProbeTask: Task<Void, Never>?
+    private var portMessageClearTask: Task<Void, Never>?
     private var settingsCancellable: AnyCancellable?
     private var hasSatisfiedPath: Bool = false
     private var latestPathAttributes: ConnectionDiagnosticsReader.PathAttributes = .disconnected
@@ -61,6 +64,8 @@ final class NetworkMonitorService: ObservableObject {
         probeLoopTask = nil
         immediateProbeTask?.cancel()
         immediateProbeTask = nil
+        portMessageClearTask?.cancel()
+        portMessageClearTask = nil
         settingsCancellable?.cancel()
         settingsCancellable = nil
         pathMonitor.cancel()
@@ -113,6 +118,46 @@ final class NetworkMonitorService: ObservableObject {
                     self.localPorts = entries
                 }
             }
+        }
+    }
+
+    /// Attempts to close the application or background process owning a local port.
+    func closeProcess(pid: Int, processName: String, force: Bool = false) {
+        guard !terminatingPIDs.contains(pid) else { return }
+
+        portMessageClearTask?.cancel()
+        portActionMessage = nil
+        terminatingPIDs.insert(pid)
+
+        let result = ProcessTerminator.terminate(pid: pid, force: force)
+        switch result {
+        case .terminated, .notFound:
+            Task { @MainActor [weak self] in
+                try? await Task.sleep(nanoseconds: 450_000_000)
+                guard let self else { return }
+                self.terminatingPIDs.remove(pid)
+                self.refreshLocalPorts()
+
+                // Follow-up refresh for GUI apps that take a moment longer to release sockets.
+                try? await Task.sleep(nanoseconds: 900_000_000)
+                self.refreshLocalPorts()
+            }
+        case .permissionDenied:
+            terminatingPIDs.remove(pid)
+            showTemporaryPortMessage("Permission denied closing \(processName) (PID \(pid)).")
+        case .failed(let reason):
+            terminatingPIDs.remove(pid)
+            showTemporaryPortMessage("Could not close \(processName): \(reason)")
+        }
+    }
+
+    private func showTemporaryPortMessage(_ message: String) {
+        portActionMessage = message
+        portMessageClearTask?.cancel()
+        portMessageClearTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: 4_000_000_000)
+            guard !Task.isCancelled else { return }
+            self?.portActionMessage = nil
         }
     }
 
