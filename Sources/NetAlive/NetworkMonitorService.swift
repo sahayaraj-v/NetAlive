@@ -8,6 +8,7 @@ import NetworkWidgetCore
 @MainActor
 final class NetworkMonitorService: ObservableObject {
     @Published private(set) var connectivity: ConnectivitySnapshot = ConnectivitySnapshot(status: .checking)
+    @Published private(set) var connectionQuality: ConnectionQualityAssessment = .good
     @Published private(set) var diagnostics: ConnectionDiagnostics = .empty
     @Published private(set) var localPorts: [LocalPortEntry] = []
     @Published private(set) var isLoadingPorts: Bool = false
@@ -20,6 +21,7 @@ final class NetworkMonitorService: ObservableObject {
 
     private let settings: AppSettings
     private let speedCalculator = SpeedCalculator()
+    private var probeTracker = ProbeHistoryTracker(capacity: 8)
     private let probe = InternetProbe()
     private let pathMonitor = NWPathMonitor()
     private let pathQueue = DispatchQueue(label: "com.netalive.pathmonitor", qos: .utility)
@@ -100,6 +102,7 @@ final class NetworkMonitorService: ObservableObject {
                 if self.diagnostics != snapshot {
                     self.diagnostics = snapshot
                 }
+                self.recomputeConnectionQuality()
             }
         }
     }
@@ -188,11 +191,18 @@ final class NetworkMonitorService: ObservableObject {
         attributes: ConnectionDiagnosticsReader.PathAttributes
     ) {
         let wasSatisfied = hasSatisfiedPath
+        let interfaceChanged = (connectivity.interfaceName != attributes.interfaceName)
+            || (connectivity.interfaceKind != attributes.interfaceKind)
+
         hasSatisfiedPath = isSatisfied
         latestPathAttributes = attributes
 
         connectivity.interfaceKind = attributes.interfaceKind
         connectivity.interfaceName = attributes.interfaceName
+
+        if !isSatisfied || interfaceChanged {
+            probeTracker.reset()
+        }
 
         refreshDiagnostics()
 
@@ -201,11 +211,13 @@ final class NetworkMonitorService: ObservableObject {
             connectivity.status = .offline
             connectivity.latencyMs = nil
             connectivity.lastChecked = Date()
+            recomputeConnectionQuality()
             return
         }
 
         if !wasSatisfied || connectivity.status == .offline {
             connectivity.status = .checking
+            recomputeConnectionQuality()
         }
 
         immediateProbeTask?.cancel()
@@ -219,7 +231,15 @@ final class NetworkMonitorService: ObservableObject {
         probeLoopTask = Task { [weak self] in
             while !Task.isCancelled {
                 let isOnline = self?.connectivity.status == .online
-                let delaySeconds: UInt64 = isOnline ? 15 : 5
+                let isDegraded = self?.connectionQuality.isDegraded == true
+                let delaySeconds: UInt64
+                if !isOnline {
+                    delaySeconds = 5
+                } else if isDegraded {
+                    delaySeconds = 6
+                } else {
+                    delaySeconds = 15
+                }
                 try? await Task.sleep(nanoseconds: delaySeconds * 1_000_000_000)
                 if Task.isCancelled { break }
                 guard let self else { return }
@@ -243,12 +263,27 @@ final class NetworkMonitorService: ObservableObject {
             connectivity.status = .offline
             connectivity.latencyMs = nil
             connectivity.lastChecked = Date()
+            probeTracker.reset()
+            recomputeConnectionQuality()
             return
         }
 
+        probeTracker.record(isReachable: result.isReachable, latencyMs: result.latencyMs)
         connectivity.status = result.isReachable ? .online : .limited
         connectivity.latencyMs = result.latencyMs
         connectivity.lastChecked = Date()
+        recomputeConnectionQuality()
+    }
+
+    private func recomputeConnectionQuality() {
+        let evaluated = probeTracker.evaluate(
+            status: connectivity.status,
+            latestLatencyMs: connectivity.latencyMs,
+            wifi: diagnostics.wifi
+        )
+        if connectionQuality != evaluated {
+            connectionQuality = evaluated
+        }
     }
 
     private func scheduleSpeedTimer(interval: TimeInterval) {

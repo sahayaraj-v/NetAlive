@@ -24,6 +24,9 @@ struct PopoverView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
             headerSection
+            if monitor.connectivity.status == .online && monitor.connectionQuality.isDegraded {
+                connectionQualityBanner
+            }
             speedCardsSection
             SpeedSparklineView(history: monitor.history, unit: settings.speedUnit)
             diagnosticsSection
@@ -56,19 +59,23 @@ struct PopoverView: View {
 
             VStack(alignment: .leading, spacing: 3) {
                 HStack(spacing: 6) {
-                    Circle()
-                        .fill(statusColor)
-                        .frame(width: 7, height: 7)
                     Text(monitor.connectivity.status.displayTitle)
                         .font(.headline)
-                    if let latency = monitor.connectivity.latencyMs, monitor.connectivity.status == .online {
-                        Text("\(latency) ms")
+
+                    if monitor.connectivity.status == .online {
+                        let degraded = monitor.connectionQuality.isDegraded
+                        Text(headerQualityBadgeText)
                             .font(.caption2)
+                            .fontWeight(degraded ? .semibold : .regular)
                             .monospacedDigit()
-                            .padding(.horizontal, 5)
+                            .padding(.horizontal, 6)
                             .padding(.vertical, 1.5)
-                            .background(Capsule().fill(Color.primary.opacity(0.08)))
-                            .foregroundStyle(.secondary)
+                            .background(
+                                Capsule().fill(
+                                    degraded ? Color.orange.opacity(0.18) : Color.primary.opacity(0.08)
+                                )
+                            )
+                            .foregroundStyle(degraded ? Color.orange : Color.secondary)
                     }
                 }
 
@@ -106,6 +113,48 @@ struct PopoverView: View {
             .buttonStyle(.borderless)
             .help("Check internet connectivity now")
         }
+    }
+
+    private var headerQualityBadgeText: String {
+        let title = monitor.connectionQuality.level.title
+        if let latency = monitor.connectivity.latencyMs {
+            return "\(title) • \(latency) ms"
+        }
+        return title
+    }
+
+    private var connectionQualityBanner: some View {
+        HStack(alignment: .top, spacing: 8) {
+            Image(systemName: "exclamationmark.triangle.fill")
+                .font(.system(size: 12, weight: .semibold))
+                .foregroundStyle(.orange)
+                .padding(.top, 1)
+
+            VStack(alignment: .leading, spacing: 2) {
+                Text("\(monitor.connectionQuality.level.title) Connection")
+                    .font(.caption)
+                    .fontWeight(.semibold)
+                    .foregroundStyle(.primary)
+
+                if let reason = monitor.connectionQuality.reason {
+                    Text(reason)
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+
+            Spacer(minLength: 0)
+        }
+        .padding(9)
+        .background(
+            RoundedRectangle(cornerRadius: 9, style: .continuous)
+                .fill(Color.orange.opacity(0.11))
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 9, style: .continuous)
+                .strokeBorder(Color.orange.opacity(0.28), lineWidth: 0.8)
+        )
     }
 
     private var headerSubtitle: String {
@@ -297,7 +346,17 @@ struct PopoverView: View {
                 )
             }
             if let latency = monitor.connectivity.latencyMs, monitor.connectivity.status == .online {
-                diagnosticRow(label: "Latency", value: "\(latency) ms")
+                if let jitter = monitor.connectionQuality.jitterMs {
+                    diagnosticRow(label: "Latency / Jitter", value: "\(latency) ms (±\(jitter) ms)")
+                } else {
+                    diagnosticRow(label: "Latency", value: "\(latency) ms")
+                }
+                diagnosticRow(
+                    label: "Stability",
+                    value: monitor.connectionQuality.reason
+                        .map { "\(monitor.connectionQuality.level.title) (\($0))" }
+                        ?? monitor.connectionQuality.level.title
+                )
             }
 
             if diag.isVPNActive || diag.isExpensive || diag.isConstrained || diag.supportsIPv4 || diag.supportsIPv6 {
@@ -354,7 +413,10 @@ struct PopoverView: View {
     }
 
     private func copyDiagnosticsReport() {
-        let report = monitor.diagnostics.plainTextReport(connectivity: monitor.connectivity)
+        let report = monitor.diagnostics.plainTextReport(
+            connectivity: monitor.connectivity,
+            quality: monitor.connectionQuality
+        )
         NSPasteboard.general.clearContents()
         NSPasteboard.general.setString(report, forType: .string)
         copiedDiagnostics = true
@@ -757,7 +819,7 @@ struct PopoverView: View {
     private var statusColor: Color {
         switch monitor.connectivity.status {
         case .online:
-            return .green
+            return monitor.connectionQuality.isDegraded ? .orange : .accentColor
         case .checking:
             return .secondary
         case .limited:

@@ -352,13 +352,27 @@ public struct ConnectionDiagnostics: Equatable, Sendable {
     public static let empty = ConnectionDiagnostics()
 
     /// Formats a plain-text report suitable for copying to the clipboard.
-    public func plainTextReport(connectivity: ConnectivitySnapshot) -> String {
+    public func plainTextReport(
+        connectivity: ConnectivitySnapshot,
+        quality: ConnectionQualityAssessment? = nil
+    ) -> String {
         var lines: [String] = [
             "Status: \(connectivity.status.displayTitle)",
             "Interface: \(connectivity.interfaceSummary)"
         ]
+        if let quality, connectivity.status == .online {
+            if let reason = quality.reason {
+                lines.append("Quality: \(quality.level.title) — \(reason)")
+            } else {
+                lines.append("Quality: \(quality.level.title)")
+            }
+        }
         if let latency = connectivity.latencyMs {
-            lines.append("Latency: \(latency) ms")
+            if let jitter = quality?.jitterMs {
+                lines.append("Latency / Jitter: \(latency) ms (±\(jitter) ms)")
+            } else {
+                lines.append("Latency: \(latency) ms")
+            }
         }
         if let wifi {
             if let ssid = wifi.ssid, !ssid.isEmpty {

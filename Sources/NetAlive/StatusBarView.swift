@@ -3,24 +3,31 @@ import NetworkWidgetCore
 
 /// Custom native AppKit view embedded inside `NSStatusItem.button`.
 ///
-/// Uses fixed widths per layout mode and left-aligned monospaced labels next to the
-/// connectivity dot so the menu bar item never jitters or shifts when throughput changes.
+/// Follows Apple's calm-menu-bar design ("Quiet When Healthy, Alert When Broken"):
+/// - When online and stable, displays **only** clean monochrome speeds (no green circle dot,
+///   avoiding any collision with macOS's green Camera / orange Microphone privacy indicators).
+/// - When degraded (slow/unstable), offline, or without WAN access, displays a non-circular
+///   SF Symbol warning/offline glyph tinted orange or red.
 @MainActor
 final class StatusBarView: NSView {
-    static let stackedWidth: CGFloat = 84.0
-    static let inlineWidth: CGFloat = 168.0
+    static let stackedQuietWidth: CGFloat = 72.0
+    static let stackedAlertWidth: CGFloat = 88.0
+    static let inlineQuietWidth: CGFloat = 154.0
+    static let inlineAlertWidth: CGFloat = 170.0
+    static let statusAlertWidth: CGFloat = 80.0
 
-    private let dotView = NSView()
+    private let alertIconView = NSImageView()
     private let topLabel = NSTextField(labelWithString: "")
     private let bottomLabel = NSTextField(labelWithString: "")
     private let singleLineLabel = NSTextField(labelWithString: "")
 
     private var currentStatus: ConnectivityStatus = .checking
+    private var currentQuality: ConnectionQualityAssessment = .good
     private var currentLayout: MenuBarLayout = .stacked
 
-    private let dotDiameter: CGFloat = 7.0
+    private let iconSize: CGFloat = 12.0
     private let horizontalPadding: CGFloat = 6.0
-    private let dotTextSpacing: CGFloat = 5.0
+    private let iconTextSpacing: CGFloat = 4.5
 
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
@@ -48,32 +55,33 @@ final class StatusBarView: NSView {
 
     override func viewDidChangeEffectiveAppearance() {
         super.viewDidChangeEffectiveAppearance()
-        updateDotColor()
+        updateAlertIcon()
     }
 
-    /// Returns a constant width for the given layout mode so fluctuating speed digits
-    /// never cause the menu bar item (or adjacent icons) to shift horizontally.
-    static func fixedWidth(for layout: MenuBarLayout) -> CGFloat {
+    /// Default fixed width for healthy online state per layout mode.
+    static func fixedWidth(for layout: MenuBarLayout, hasAlertIcon: Bool = false) -> CGFloat {
         switch layout {
         case .stacked:
-            return stackedWidth
+            return hasAlertIcon ? stackedAlertWidth : stackedQuietWidth
         case .inline:
-            return inlineWidth
+            return hasAlertIcon ? inlineAlertWidth : inlineQuietWidth
         }
     }
 
-    /// Updates the displayed connectivity state and transfer speeds, returning the fixed width
-    /// for `NSStatusItem.length`.
+    /// Updates the displayed connectivity state, quality, and transfer speeds,
+    /// returning the fixed width for `NSStatusItem.length`.
     @discardableResult
     func update(
         connectivity: ConnectivitySnapshot,
+        quality: ConnectionQualityAssessment,
         speed: SpeedSample,
         unit: SpeedUnit,
         layout: MenuBarLayout
     ) -> CGFloat {
         currentStatus = connectivity.status
+        currentQuality = quality
         currentLayout = layout
-        updateDotColor()
+        updateAlertIcon()
 
         let showSpeeds = connectivity.status == .online
 
@@ -82,35 +90,37 @@ final class StatusBarView: NSView {
             bottomLabel.isHidden = true
             singleLineLabel.isHidden = false
             singleLineLabel.stringValue = connectivity.status.shortLabel
-        } else {
-            let down = SpeedFormatter.formatSpeed(
-                bytesPerSecond: speed.downloadBytesPerSecond,
-                unit: unit,
-                compact: true
-            )
-            let up = SpeedFormatter.formatSpeed(
-                bytesPerSecond: speed.uploadBytesPerSecond,
-                unit: unit,
-                compact: true
-            )
+            needsLayout = true
+            return Self.statusAlertWidth
+        }
 
-            switch layout {
-            case .stacked:
-                topLabel.isHidden = false
-                bottomLabel.isHidden = false
-                singleLineLabel.isHidden = true
-                topLabel.stringValue = "↑ \(up)"
-                bottomLabel.stringValue = "↓ \(down)"
-            case .inline:
-                topLabel.isHidden = true
-                bottomLabel.isHidden = true
-                singleLineLabel.isHidden = false
-                singleLineLabel.stringValue = "↓ \(down)  ↑ \(up)"
-            }
+        let down = SpeedFormatter.formatSpeed(
+            bytesPerSecond: speed.downloadBytesPerSecond,
+            unit: unit,
+            compact: true
+        )
+        let up = SpeedFormatter.formatSpeed(
+            bytesPerSecond: speed.uploadBytesPerSecond,
+            unit: unit,
+            compact: true
+        )
+
+        switch layout {
+        case .stacked:
+            topLabel.isHidden = false
+            bottomLabel.isHidden = false
+            singleLineLabel.isHidden = true
+            topLabel.stringValue = "↑ \(up)"
+            bottomLabel.stringValue = "↓ \(down)"
+        case .inline:
+            topLabel.isHidden = true
+            bottomLabel.isHidden = true
+            singleLineLabel.isHidden = false
+            singleLineLabel.stringValue = "↓ \(down)  ↑ \(up)"
         }
 
         needsLayout = true
-        return Self.fixedWidth(for: layout)
+        return Self.fixedWidth(for: layout, hasAlertIcon: quality.isDegraded)
     }
 
     // MARK: - Setup & Layout
@@ -118,9 +128,9 @@ final class StatusBarView: NSView {
     private func setupSubviews() {
         wantsLayer = true
 
-        dotView.wantsLayer = true
-        dotView.layer?.cornerRadius = dotDiameter / 2.0
-        addSubview(dotView)
+        alertIconView.imageScaling = .scaleProportionallyDown
+        alertIconView.isHidden = true
+        addSubview(alertIconView)
 
         let stackedFont = NSFont.monospacedDigitSystemFont(ofSize: 9.0, weight: .medium)
         let inlineFont = NSFont.monospacedDigitSystemFont(ofSize: 11.5, weight: .medium)
@@ -133,7 +143,7 @@ final class StatusBarView: NSView {
         addSubview(bottomLabel)
         addSubview(singleLineLabel)
 
-        updateDotColor()
+        updateAlertIcon()
     }
 
     private func configureLabel(_ label: NSTextField, font: NSFont, alignment: NSTextAlignment) {
@@ -150,10 +160,16 @@ final class StatusBarView: NSView {
 
     private func layoutSubviews() {
         let height = bounds.height
-        let dotY = floor((height - dotDiameter) / 2.0)
-        dotView.frame = NSRect(x: horizontalPadding, y: dotY, width: dotDiameter, height: dotDiameter)
+        let textX: CGFloat
 
-        let textX = horizontalPadding + dotDiameter + dotTextSpacing
+        if alertIconView.isHidden {
+            textX = horizontalPadding
+        } else {
+            let iconY = floor((height - iconSize) / 2.0)
+            alertIconView.frame = NSRect(x: horizontalPadding, y: iconY, width: iconSize, height: iconSize)
+            textX = horizontalPadding + iconSize + iconTextSpacing
+        }
+
         let textWidth = max(0, bounds.width - textX - horizontalPadding)
 
         if !singleLineLabel.isHidden {
@@ -169,21 +185,44 @@ final class StatusBarView: NSView {
         }
     }
 
-    private func updateDotColor() {
-        let color: NSColor
+    private func updateAlertIcon() {
+        let symbolName: String?
+        let tintColor: NSColor
+
         switch currentStatus {
         case .online:
-            color = .systemGreen
-        case .checking:
-            color = .systemGray
+            if currentQuality.isDegraded {
+                symbolName = "exclamationmark.triangle.fill"
+                tintColor = .systemOrange
+            } else {
+                // Quiet when healthy: no icon or green dot at all.
+                symbolName = nil
+                tintColor = .labelColor
+            }
         case .limited:
-            color = .systemOrange
+            symbolName = "exclamationmark.triangle.fill"
+            tintColor = .systemOrange
         case .offline:
-            color = .systemRed
+            symbolName = "wifi.slash"
+            tintColor = .systemRed
+        case .checking:
+            symbolName = "ellipsis"
+            tintColor = .secondaryLabelColor
         }
 
-        effectiveAppearance.performAsCurrentDrawingAppearance {
-            dotView.layer?.backgroundColor = color.cgColor
+        guard let symbolName else {
+            alertIconView.isHidden = true
+            alertIconView.image = nil
+            return
         }
+
+        let config = NSImage.SymbolConfiguration(pointSize: 10.5, weight: .semibold)
+        if let rawImage = NSImage(systemSymbolName: symbolName, accessibilityDescription: currentStatus.displayTitle) {
+            let configured = rawImage.withSymbolConfiguration(config) ?? rawImage
+            configured.isTemplate = true
+            alertIconView.image = configured
+        }
+        alertIconView.contentTintColor = tintColor
+        alertIconView.isHidden = false
     }
 }

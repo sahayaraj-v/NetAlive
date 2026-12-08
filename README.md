@@ -19,13 +19,13 @@
 
 ## Features
 
-- **True Internet Reachability & Latency**
-  - Combines Apple's `NWPathMonitor` with lightweight, non-cached HTTPS probes (`captive.apple.com`, `1.1.1.1`, `connectivitycheck.gstatic.com`) to distinguish genuine WAN access from dead/captive Wi-Fi connections, displaying live round-trip latency in `ms`.
-- **Jitter-Free Menu Bar Speed Monitor**
-  - Reads BSD interface byte counters via `getifaddrs` with per-interface tracking, 32-bit counter wrap-around protection, sleep/wake gap handling, and loopback/AWDL/VPN tunnel filtering so tunneled traffic is never double-counted.
-  - Fixed-width monospaced **Stacked** (`↑ / ↓`) and **Inline** (`↓  ↑`) layouts ensure neighbouring menu bar icons never shift when speeds fluctuate.
+- **True Internet Reachability, Quality & Stability**
+  - Combines Apple's `NWPathMonitor` with rolling, non-cached HTTPS probes (`captive.apple.com`, `1.1.1.1`, `connectivitycheck.gstatic.com`) to measure live latency (`ms`), jitter (`±ms`), intermittent drops, and Wi-Fi link capacity — distinguishing **Stable**, **Slow**, **Unstable**, **No Internet**, and **Offline** states without false-triggering when traffic is merely idle (`0 B/s`).
+- **Calm, Jitter-Free Menu Bar Monitor (No Privacy-Dot Collision)**
+  - Follows Apple's *"quiet when healthy, alert when broken"* convention: shows pure monochrome speeds when online & stable (never mimicking macOS's green Camera or orange Microphone privacy dots), and surfaces non-circular orange/red warning glyphs (`⚠` / `wifi.slash`) only when slow, unstable, or offline.
+  - Reads BSD interface byte counters via `getifaddrs` with per-interface tracking, 32-bit counter wrap-around protection, sleep/wake gap handling, and loopback/AWDL/VPN tunnel filtering in fixed-width **Stacked** (`↑ / ↓`) or **Inline** (`↓  ↑`) layouts.
 - **Wi-Fi Signal Strength & Connection Diagnostics**
-  - Live 4-bar color-coded Wi-Fi signal indicator and RSSI (`dBm`) right in the header, plus a collapsible **Connection Diagnostics** card showing Signal Quality (`%`), Noise & SNR (`dB`), Wi-Fi Standard (`Wi-Fi 4/5/6/7`), Link Speed, Channel/Band/Width, Security, Local IPv4/IPv6, Router, DNS servers, and `VPN` / `Metered` badges — with one-click clipboard copy.
+  - Live 4-bar color-coded Wi-Fi signal indicator and RSSI (`dBm`) right in the header, plus a collapsible **Connection Diagnostics** card showing Signal Quality (`%`), Noise & SNR (`dB`), Wi-Fi Standard (`Wi-Fi 4/5/6/7`), Link Speed, Channel/Band/Width, Security, Local IPv4/IPv6, Router, DNS servers, Latency/Jitter, Stability, and `VPN` / `Metered` badges — with one-click clipboard copy.
 - **Open & Active Local Ports Manager**
   - Collapsible **Open & Active Ports** inspector powered by `/usr/sbin/lsof` showing listening local servers (`:3000 node`, `:5432 postgres`, etc.) and active connections with protocol (`TCP`/`UDP`), process name, bind scope or remote peer, and `PID`.
   - Includes inline two-tap **Close** buttons on every row to gracefully terminate apps/servers (or `⌥`-click to force quit).
@@ -72,14 +72,15 @@ open /Applications/NetAlive.app
 
 ### 1. Menu Bar Indicator
 
-Once launched, **NetAlive** runs purely in the macOS menu bar (no Dock icon):
+Once launched, **NetAlive** runs purely in the macOS menu bar (no Dock icon) using non-circular alert glyphs so it never conflicts with macOS Camera/Microphone privacy dots:
 
-| Status Dot | Menu Bar Display | Meaning |
+| Menu Bar Icon | Menu Bar Text | Meaning |
 | :--- | :--- | :--- |
-| 🟢 **Green** | Live `↑` / `↓` speeds | **Connected** — Active network interface and verified internet reachability |
-| 🟠 **Orange** | `No Net` | **No Internet** — Connected to Wi-Fi/Ethernet locally, but external internet is unreachable |
-| 🔴 **Red** | `Offline` | **Offline** — No active network interface |
-| ⚪ **Gray** | `Checking` | **Checking…** — Verifying internet reachability after a network change |
+| *(None — quiet)* | Live `↑` / `↓` speeds | **Connected & Stable** — Healthy latency, low jitter, and solid link speed |
+| 🟠 **`⚠`** *(orange triangle)* | Live `↑` / `↓` speeds | **Slow or Unstable** — Online, but experiencing high latency/jitter, probe drops, or weak Wi-Fi link speed (open popover for exact cause) |
+| 🟠 **`⚠`** *(orange triangle)* | `No Net` | **No Internet** — Connected to Wi-Fi/Ethernet locally, but external internet is unreachable |
+| 🔴 **`wifi.slash`** *(red)* | `Offline` | **Offline** — No active network interface |
+| ⚪ **`⋯`** *(gray)* | `Checking` | **Checking…** — Verifying internet reachability after a network change |
 
 - **Left-click** the menu bar item to toggle the **NetAlive** dropdown panel.
 - **Right-click** the menu bar item for quick actions without opening the panel:
@@ -156,6 +157,7 @@ swift test
 ├── Sources/
 │   ├── NetworkWidgetCore/                   # Platform-independent testable core
 │   │   ├── AppSettings.swift                # UserDefaults-backed preferences
+│   │   ├── ConnectionQualityEvaluator.swift # Rolling latency/jitter/drop & link quality scorer
 │   │   ├── LocalPortParser.swift            # lsof machine-readable parser & models
 │   │   ├── Models.swift                     # Connectivity, signal, diagnostics & speed types
 │   │   ├── SpeedCalculator.swift            # Per-interface rate & 32-bit wrap-around math

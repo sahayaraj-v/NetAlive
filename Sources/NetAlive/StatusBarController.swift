@@ -138,17 +138,19 @@ final class StatusBarController: NSObject {
     }
 
     private func bindUpdates() {
-        Publishers.CombineLatest4(
-            monitor.$connectivity,
-            monitor.$currentSpeed,
-            settings.$speedUnit,
-            settings.$menuBarLayout
-        )
-        .receive(on: RunLoop.main)
-        .sink { [weak self] _, _, _, _ in
-            self?.refreshStatusBar()
-        }
-        .store(in: &cancellables)
+        let statusBarTriggers: [AnyPublisher<Void, Never>] = [
+            monitor.$connectivity.map { _ in () }.eraseToAnyPublisher(),
+            monitor.$connectionQuality.map { _ in () }.eraseToAnyPublisher(),
+            monitor.$currentSpeed.map { _ in () }.eraseToAnyPublisher(),
+            settings.$speedUnit.map { _ in () }.eraseToAnyPublisher(),
+            settings.$menuBarLayout.map { _ in () }.eraseToAnyPublisher()
+        ]
+        Publishers.MergeMany(statusBarTriggers)
+            .receive(on: RunLoop.main)
+            .sink { [weak self] in
+                self?.refreshStatusBar()
+            }
+            .store(in: &cancellables)
 
         // Whenever expandable sections or dynamic content change height while open,
         // resize cleanly downward while keeping the panel's top edge and horizontal position locked.
@@ -158,6 +160,7 @@ final class StatusBarController: NSObject {
             settings.$isDiagnosticsExpanded.map { _ in () }.eraseToAnyPublisher(),
             settings.$isPortsExpanded.map { _ in () }.eraseToAnyPublisher(),
             monitor.$diagnostics.map { _ in () }.eraseToAnyPublisher(),
+            monitor.$connectionQuality.map { _ in () }.eraseToAnyPublisher(),
             monitor.$localPorts.map { _ in () }.eraseToAnyPublisher(),
             monitor.$portActionMessage.map { _ in () }.eraseToAnyPublisher()
         ]
@@ -172,6 +175,7 @@ final class StatusBarController: NSObject {
     private func refreshStatusBar() {
         let desiredWidth = statusBarView.update(
             connectivity: monitor.connectivity,
+            quality: monitor.connectionQuality,
             speed: monitor.currentSpeed,
             unit: settings.speedUnit,
             layout: settings.menuBarLayout
@@ -189,7 +193,17 @@ final class StatusBarController: NSObject {
             bytesPerSecond: monitor.currentSpeed.uploadBytesPerSecond,
             unit: settings.speedUnit
         )
-        statusItem.button?.toolTip = "\(monitor.connectivity.status.displayTitle) • \(monitor.connectivity.interfaceSummary)\n↓ \(down)   ↑ \(up)"
+
+        var tooltipLines = [
+            "\(monitor.connectivity.status.displayTitle) • \(monitor.connectivity.interfaceSummary)",
+            "↓ \(down)   ↑ \(up)"
+        ]
+        if monitor.connectivity.status == .online,
+           monitor.connectionQuality.isDegraded,
+           let reason = monitor.connectionQuality.reason {
+            tooltipLines.append("⚠ \(monitor.connectionQuality.level.title): \(reason)")
+        }
+        statusItem.button?.toolTip = tooltipLines.joined(separator: "\n")
     }
 
     // MARK: - Panel Presentation

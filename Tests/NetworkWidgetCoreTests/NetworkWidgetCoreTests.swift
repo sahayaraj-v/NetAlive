@@ -350,4 +350,78 @@ final class NetworkWidgetCoreTests: XCTestCase {
         let reloaded = AppSettings(defaults: defaults)
         XCTAssertTrue(reloaded.isPortsExpanded)
     }
+
+    // MARK: - ProbeHistoryTracker & ConnectionQuality
+
+    func testProbeHistoryTrackerEvaluatesStableConnection() {
+        var tracker = ProbeHistoryTracker(capacity: 6)
+        tracker.record(isReachable: true, latencyMs: 18)
+        tracker.record(isReachable: true, latencyMs: 22)
+        tracker.record(isReachable: true, latencyMs: 20)
+
+        let wifi = WiFiDiagnostics(
+            ssid: "Studio-5G",
+            signal: SignalStrength(rssi: -52, noise: -92),
+            transmitRateMbps: 866
+        )
+        let quality = tracker.evaluate(status: .online, latestLatencyMs: 20, wifi: wifi)
+        XCTAssertEqual(quality.level, .good)
+        XCTAssertFalse(quality.isDegraded)
+        XCTAssertNil(quality.reason)
+        XCTAssertEqual(quality.jitterMs, 3)
+        XCTAssertEqual(quality.probeLossPercent, 0)
+    }
+
+    func testProbeHistoryTrackerFlagsUnstableOnDropsAndHighJitter() {
+        var dropTracker = ProbeHistoryTracker(capacity: 5)
+        dropTracker.record(isReachable: true, latencyMs: 25)
+        dropTracker.record(isReachable: false, latencyMs: nil)
+        dropTracker.record(isReachable: true, latencyMs: 30)
+
+        let dropped = dropTracker.evaluate(status: .online, latestLatencyMs: 30, wifi: nil)
+        XCTAssertEqual(dropped.level, .unstable)
+        XCTAssertTrue(dropped.isDegraded)
+        XCTAssertEqual(dropped.probeLossPercent, 33)
+        XCTAssertTrue(dropped.reason?.contains("Intermittent drops") == true)
+
+        var jitterTracker = ProbeHistoryTracker(capacity: 5)
+        jitterTracker.record(isReachable: true, latencyMs: 20)
+        jitterTracker.record(isReachable: true, latencyMs: 260)
+        jitterTracker.record(isReachable: true, latencyMs: 35)
+
+        let jittery = jitterTracker.evaluate(status: .online, latestLatencyMs: 35, wifi: nil)
+        XCTAssertEqual(jittery.level, .unstable)
+        XCTAssertTrue(jittery.reason?.contains("jitter") == true)
+    }
+
+    func testProbeHistoryTrackerFlagsSlowOnLowWiFiRateHighLatencyOrWeakSignal() {
+        var tracker = ProbeHistoryTracker(capacity: 5)
+        tracker.record(isReachable: true, latencyMs: 40)
+        tracker.record(isReachable: true, latencyMs: 45)
+
+        let lowLinkWiFi = WiFiDiagnostics(
+            ssid: "FarCorner-2G",
+            signal: SignalStrength(rssi: -72, noise: -90),
+            transmitRateMbps: 11
+        )
+        let slowLink = tracker.evaluate(status: .online, latestLatencyMs: 45, wifi: lowLinkWiFi)
+        XCTAssertEqual(slowLink.level, .slow)
+        XCTAssertTrue(slowLink.reason?.contains("11 Mbps") == true)
+
+        let highLatency = tracker.evaluate(status: .online, latestLatencyMs: 480, wifi: nil)
+        XCTAssertEqual(highLatency.level, .slow)
+        XCTAssertTrue(highLatency.reason?.contains("480 ms") == true)
+
+        let weakSignalWiFi = WiFiDiagnostics(
+            ssid: "Basement",
+            signal: SignalStrength(rssi: -84, noise: -90),
+            transmitRateMbps: 72
+        )
+        let weakSignal = tracker.evaluate(status: .online, latestLatencyMs: 50, wifi: weakSignalWiFi)
+        XCTAssertEqual(weakSignal.level, .slow)
+        XCTAssertTrue(weakSignal.reason?.contains("-84 dBm") == true)
+
+        tracker.reset()
+        XCTAssertTrue(tracker.samples.isEmpty)
+    }
 }
