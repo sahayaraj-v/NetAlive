@@ -2,7 +2,7 @@
 import PackageDescription
 
 let package = Package(
-    name: "MacNetworkWidget",
+    name: "NetAlive",
     platforms: [
         .macOS(.v13)
     ],
@@ -12,8 +12,8 @@ let package = Package(
             targets: ["NetworkWidgetCore"]
         ),
         .executable(
-            name: "MacNetworkWidget",
-            targets: ["MacNetworkWidget"]
+            name: "NetAlive",
+            targets: ["NetAlive"]
         )
     ],
     targets: [
@@ -22,9 +22,9 @@ let package = Package(
             path: "Sources/NetworkWidgetCore"
         ),
         .executableTarget(
-            name: "MacNetworkWidget",
+            name: "NetAlive",
             dependencies: ["NetworkWidgetCore"],
-            path: "Sources/MacNetworkWidget"
+            path: "Sources/NetAlive"
         ),
         .testTarget(
             name: "NetworkWidgetCoreTests",

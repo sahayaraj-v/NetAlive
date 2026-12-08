@@ -281,7 +281,7 @@ enum ConnectionDiagnosticsReader {
     private static func readSystemConfig() -> (router: String?, dnsServers: [String], primaryInterface: String?) {
         guard let store = SCDynamicStoreCreate(
             nil,
-            "com.sahayaraj.mac-network-widget" as CFString,
+            "com.sahayaraj.netalive" as CFString,
             nil,
             nil
         ) else {

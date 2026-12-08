@@ -373,7 +373,7 @@ final class StatusBarController: NSObject {
         menu.addItem(.separator())
 
         let quitItem = NSMenuItem(
-            title: "Quit MacNetworkWidget",
+            title: "Quit NetAlive",
             action: #selector(quitFromMenu),
             keyEquivalent: "q"
         )

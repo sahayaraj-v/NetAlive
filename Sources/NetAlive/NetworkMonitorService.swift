@@ -22,9 +22,9 @@ final class NetworkMonitorService: ObservableObject {
     private let speedCalculator = SpeedCalculator()
     private let probe = InternetProbe()
     private let pathMonitor = NWPathMonitor()
-    private let pathQueue = DispatchQueue(label: "com.macnetworkwidget.pathmonitor", qos: .utility)
-    private let diagnosticsQueue = DispatchQueue(label: "com.macnetworkwidget.diagnostics", qos: .utility)
-    private let portsQueue = DispatchQueue(label: "com.macnetworkwidget.ports", qos: .utility)
+    private let pathQueue = DispatchQueue(label: "com.netalive.pathmonitor", qos: .utility)
+    private let diagnosticsQueue = DispatchQueue(label: "com.netalive.diagnostics", qos: .utility)
+    private let portsQueue = DispatchQueue(label: "com.netalive.ports", qos: .utility)
 
     private var speedTimer: Timer?
     private var probeLoopTask: Task<Void, Never>?

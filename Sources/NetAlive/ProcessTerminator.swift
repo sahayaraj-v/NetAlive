@@ -20,7 +20,7 @@ enum ProcessTerminator {
             return .failed("Invalid process ID.")
         }
         guard pid != currentPID else {
-            return .failed("Use Quit to close MacNetworkWidget.")
+            return .failed("Use Quit to close NetAlive.")
         }
 
         let targetPID = pid_t(pid)

@@ -2,7 +2,7 @@
 set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-APP_NAME="MacNetworkWidget"
+APP_NAME="NetAlive"
 BUILD_DIR="${ROOT_DIR}/build"
 APP_BUNDLE="${BUILD_DIR}/${APP_NAME}.app"
 CONTENTS_DIR="${APP_BUNDLE}/Contents"
@@ -27,9 +27,13 @@ cp "${BIN_PATH}" "${MACOS_DIR}/${APP_NAME}"
 chmod +x "${MACOS_DIR}/${APP_NAME}"
 cp "${ROOT_DIR}/Resources/Info.plist" "${CONTENTS_DIR}/Info.plist"
 
+PREBUILT_ICONSET="${ROOT_DIR}/Resources/AppIcon.iconset"
 ICON_SRC="${ROOT_DIR}/Resources/AppIcon.png"
-if [[ -f "${ICON_SRC}" ]] && command -v sips >/dev/null 2>&1 && command -v iconutil >/dev/null 2>&1; then
-    echo "==> Generating AppIcon.icns..."
+if [[ -d "${PREBUILT_ICONSET}" ]] && command -v iconutil >/dev/null 2>&1; then
+    echo "==> Packaging AppIcon.icns from Resources/AppIcon.iconset..."
+    iconutil -c icns "${PREBUILT_ICONSET}" -o "${RESOURCES_DIR}/AppIcon.icns"
+elif [[ -f "${ICON_SRC}" ]] && command -v sips >/dev/null 2>&1 && command -v iconutil >/dev/null 2>&1; then
+    echo "==> Generating AppIcon.icns from Resources/AppIcon.png..."
     ICONSET_DIR="${BUILD_DIR}/AppIcon.iconset"
     rm -rf "${ICONSET_DIR}"
     mkdir -p "${ICONSET_DIR}"

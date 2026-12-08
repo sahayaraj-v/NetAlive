@@ -17,16 +17,16 @@ jobs:
       - name: Run unit tests
         run: swift test --parallel
 
-      - name: Build MacNetworkWidget.app
+      - name: Build NetAlive.app
         run: ./scripts/build_app.sh
 
       - name: Archive app bundle
         run: |
           cd build
-          ditto -c -k --sequesterRsrc --keepParent MacNetworkWidget.app MacNetworkWidget-macOS.zip
+          ditto -c -k --sequesterRsrc --keepParent NetAlive.app NetAlive-macOS.zip
 
       - name: Upload app artifact
         uses: actions/upload-artifact@v4
         with:
-          name: MacNetworkWidget-macOS
-          path: build/MacNetworkWidget-macOS.zip
+          name: NetAlive-macOS
+          path: build/NetAlive-macOS.zip

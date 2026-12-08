@@ -603,7 +603,7 @@ struct PopoverView: View {
                 }
                 .buttonStyle(.plain)
                 .disabled(isSelfProcess)
-                .help(isSelfProcess ? "Use Quit below to close MacNetworkWidget" : "Close \(entry.processName) (PID \(entry.pid))")
+                .help(isSelfProcess ? "Use Quit below to close NetAlive" : "Close \(entry.processName) (PID \(entry.pid))")
             }
         }
         .frame(minHeight: 28)
